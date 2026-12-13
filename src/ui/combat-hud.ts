@@ -26,6 +26,8 @@ export class CombatHud {
   private readonly lockBadgeEl: HTMLDivElement;
   private readonly comboBadgeEl: HTMLDivElement;
   private readonly stateReadoutEl: HTMLDivElement;
+  private readonly movesLineEl: HTMLSpanElement;
+  private lastMovesKey = '';
   private readonly damageLayerEl: HTMLDivElement;
 
   private readonly damageEntries: FloatingDamageEntry[] = [];
@@ -105,7 +107,10 @@ export class CombatHud {
     const controlsBar = document.createElement('div');
     controlsBar.className = 'controls-legend';
     controlsBar.textContent =
-      'WASD MOVE  |  SPACE DASH  |  Q LOCK-ON  |  J M1-1 -> M1-2  |  DRAG / ARROWS ORBIT';
+      'WASD MOVE | J M1 x4 (HOLD SPACE: UPPERCUT) | K HEAVY | F/P BLOCK | SPACE DASH / EVASIVE | Q LOCK-ON | [ ] STEP FRAME';
+    this.movesLineEl = document.createElement('span');
+    this.movesLineEl.className = 'controls-legend-moves';
+    controlsBar.appendChild(this.movesLineEl);
 
     this.damageLayerEl = document.createElement('div');
     this.damageLayerEl.className = 'damage-layer';
@@ -151,6 +156,17 @@ export class CombatHud {
       this.comboBadgeEl.classList.add('status-badge--hidden');
     }
 
+    const movesKey = state.p1Moveset ? state.p1Moveset.awakening : 'none';
+    if (movesKey !== this.lastMovesKey) {
+      this.lastMovesKey = movesKey;
+      this.movesLineEl.textContent = state.p1Moveset
+        ? [
+            ...state.p1Moveset.specials.map((id, i) => `${i + 1} ${formatMoveName(id)}`),
+            `R ${formatMoveName(state.p1Moveset.awakening)}`,
+          ].join('  |  ')
+        : '';
+    }
+
     const modeTag = state.debugFrozen ? ' [SEEK]' : '';
     this.stateReadoutEl.textContent = `CLIP: ${state.p1ClipId} [${state.p1Frame}f]${modeTag}`;
 
@@ -190,4 +206,11 @@ export class CombatHud {
     this.damageEntries.length = 0;
     this.root.remove();
   }
+}
+
+/** 'Kai_S1_EmberDash' -> 'EMBER DASH', 'Vex_Awakening_CrimsonDomain' -> 'CRIMSON DOMAIN'. */
+function formatMoveName(clipId: string): string {
+  const parts = clipId.split('_');
+  const name = parts.slice(2).join(' ') || clipId;
+  return name.replace(/([a-z])([A-Z])/g, '$1 $2').toUpperCase();
 }

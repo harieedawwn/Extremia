@@ -40,8 +40,10 @@ export interface AnimDebugHandle {
   seekFrame: (clipId: string, frame: number) => boolean;
   resumeLive: () => void;
   listClipIds: () => string[];
+  playClip?: (clipId: string) => boolean;
   setCameraOrbit?: (forwardYawRad: number, pitchRad: number, distance?: number) => void;
   setP1Position?: (x: number, z: number) => void;
+  getP1Position?: () => { x: number; z: number };
 }
 
 declare global {

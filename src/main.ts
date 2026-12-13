@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { createPlayableArena, type PlayableArenaInstance } from './arenas/index.ts';
 import { CombatAudioEngine } from './audio/index.ts';
+import { COMBAT_ANIMATION_CLIPS } from './animation/index.ts';
 import { OrbitCameraController, SandboxCombatController } from './combat/index.ts';
 import {
   FixedLoop,
@@ -17,6 +18,7 @@ import {
 import { PcKeyboardController } from './input/index.ts';
 import { HybridCelRenderer } from './render/index.ts';
 import {
+  ClipInspector,
   CombatHud,
   FpsHud,
   LoadingOverlay,
@@ -275,6 +277,8 @@ async function bootstrap(): Promise<void> {
       sandbox.debugResumeLive();
     },
     listClipIds: () => sandbox.p1Evaluator.listClipIds(),
+    playClip: (clipId: string) => sandbox.debugPlayClip(clipId),
+    getP1Position: () => ({ x: sandbox.getP1Position().x, z: sandbox.getP1Position().z }),
     setCameraOrbit: (forwardYawRad: number, pitchRad: number, distance?: number) => {
       cameraController.setOrbit(forwardYawRad, pitchRad, distance);
       cameraController.update({
@@ -301,6 +305,23 @@ async function bootstrap(): Promise<void> {
       renderSingleFrame();
     },
   };
+
+  // 8b. Compact Clip Inspector: scrub any registered clip frame-by-frame or play it live
+  const clipInspector = new ClipInspector(
+    hudRoot,
+    COMBAT_ANIMATION_CLIPS.map((c) => ({ id: c.id, category: c.category, totalFrames: c.totalFrames })),
+    {
+      onSeek: (clipId, frame) => {
+        window.__animDebug?.seekFrame(clipId, frame);
+      },
+      onPlay: (clipId) => {
+        sandbox.debugPlayClip(clipId);
+      },
+      onLive: () => {
+        sandbox.debugResumeLive();
+      },
+    },
+  );
 
   // Optional URL query debug bridge (?p1=x,z&seek=Clip:Frame&cam=yaw,pitch,dist)
   const p1Param = params.get('p1');
@@ -387,6 +408,7 @@ async function bootstrap(): Promise<void> {
     arena.dispose();
     celRenderer.dispose();
     switcher.dispose();
+    clipInspector.dispose();
     combatHud.dispose();
     fpsHud.dispose();
     loadingOverlay.dispose();
