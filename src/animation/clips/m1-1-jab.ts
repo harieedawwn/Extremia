@@ -14,7 +14,7 @@ export const M1_1_JAB_CLIP: CombatAnimationClip = {
   tracks: {
     JNT_Root: [
       { frame: 0, rotDeg: [0, 0, 0], posOffset: [0, -0.03, 0], easing: 'easeInBack' },
-      { frame: 2, rotDeg: [0, 0, 0], posOffset: [0, -0.05, -0.03], easing: 'animeSnap' },
+      { frame: 2, rotDeg: [0, 0, 0], posOffset: [0, -0.026, -0.03], easing: 'animeSnap' },
       { frame: 5, rotDeg: [0, 0, 0], posOffset: [0, -0.04, 0.08], easing: 'linear' },
       { frame: 8, rotDeg: [0, 0, 0], posOffset: [0, -0.035, 0.06], easing: 'heavyRecoil' },
       { frame: 15, rotDeg: [0, 0, 0], posOffset: [0, -0.025, 0], easing: 'linear' },

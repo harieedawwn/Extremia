@@ -387,3 +387,76 @@ body,
   color: var(--ink);
 }
 
+
+/* Milestone 3: compact Clip Inspector (bottom-right). Animates transform/opacity only. */
+.clip-inspector {
+  pointer-events: auto;
+  position: absolute;
+  right: max(12px, env(safe-area-inset-right));
+  bottom: max(12px, env(safe-area-inset-bottom));
+  width: 248px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  background: var(--surface);
+  border: 2px solid var(--border);
+  border-left: 4px solid var(--accent);
+}
+
+.clip-inspector-title {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  color: var(--muted);
+}
+
+.clip-inspector-select {
+  appearance: none;
+  width: 100%;
+  border: 1px solid var(--border);
+  background: rgba(24, 29, 41, 0.92);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 4px 6px;
+  cursor: pointer;
+}
+
+.clip-inspector-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.clip-inspector-row .switcher-btn {
+  flex: 1;
+}
+
+.clip-inspector-slider {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  touch-action: none;
+}
+
+.clip-inspector-readout {
+  min-width: 62px;
+  text-align: right;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: var(--text);
+}
+
+.controls-legend {
+  max-width: calc(100% - 300px);
+  line-height: 1.45;
+}
+
+.controls-legend-moves {
+  display: block;
+  margin-top: 3px;
+  color: var(--text);
+}

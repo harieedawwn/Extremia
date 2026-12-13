@@ -2,19 +2,29 @@ import * as THREE from 'three';
 import {
   COMBAT_ANIMATION_CLIPS,
   CombatPoseEvaluator,
+  FIGHTER_MOVESETS,
   TurnBankingController,
+  type CombatAnimationClip,
   type CombatClipEvent,
+  type FighterMoveset,
   type JointBoneName,
 } from '../animation/index.ts';
 import type { ArenaObstacleCollider, PlayableArenaInstance } from '../arenas/index.ts';
 import type { CombatAudioEngine } from '../audio/index.ts';
 import type { FighterInstance } from '../fighters/index.ts';
-import type { PcKeyboardController } from '../input/index.ts';
+import type { CombatAction, PcKeyboardController } from '../input/index.ts';
 import type { CombatJuiceController, HitVfxPool } from '../vfx/index.ts';
 import { HitboxSystem } from './hitbox-system.ts';
 import { HitstopController, type HitstopStepResult } from './hitstop.ts';
 import type { OrbitCameraController } from './orbit-camera.ts';
-import { MAX_HP, type CombatFighterState, type HurtboxVolume } from './types.ts';
+import { TeleportSafetyResolver } from './teleport-safety.ts';
+import {
+  EVASIVE_COOLDOWN_SEC,
+  GUARD_CRUSH_FRAMES,
+  MAX_HP,
+  type CombatFighterState,
+  type HurtboxVolume,
+} from './types.ts';
 
 export interface DamageEvent {
   amount: number;
@@ -36,6 +46,14 @@ export interface SandboxHudState {
   lockedOn: boolean;
   comboCount: number;
   debugFrozen: boolean;
+  /** Active P1 fighter signature moveset (keys 1-5 + R). */
+  p1Moveset: FighterMoveset | null;
+}
+
+interface AttackFlags {
+  launch: boolean;
+  guardBreak: boolean;
+  blackFlash: boolean;
 }
 
 export interface SandboxCombatConfig {
@@ -56,6 +74,56 @@ const DASH_COOLDOWN_SEC = 0.52;
 const DUMMY_REGEN_DELAY_SEC = 4.0;
 const DUMMY_REGEN_RATE = 28;
 const COMBO_RESET_SEC = 1.8;
+const SPECIAL_FACE_RANGE = 6.5;
+/** Time after an M1 clip ends during which the next J press still continues the chain. */
+const M1_CHAIN_GRACE_SEC = 0.4;
+
+const SPECIAL_ACTIONS: readonly CombatAction[] = [
+  'special_1',
+  'special_2',
+  'special_3',
+  'special_4',
+  'special_5',
+];
+
+/** States that play a one-shot clip and return to neutral when it finishes. */
+const ONE_SHOT_STATES: ReadonlySet<CombatFighterState> = new Set<CombatFighterState>([
+  'ATTACK',
+  'DASH',
+  'EVASIVE',
+  'AWAKENING',
+  'CINEMATIC_FOLLOWUP',
+  'HITSTUN',
+  'LAUNCHED',
+  'GUARD_CRUSH',
+]);
+
+/** States that can burst out with Evasive_Cancel (Evasive / Ragdoll Cancel). */
+const EVASIVE_CANCEL_STATES: ReadonlySet<CombatFighterState> = new Set<CombatFighterState>([
+  'HITSTUN',
+  'LAUNCHED',
+  'GUARD_CRUSH',
+]);
+
+const BLINK_VFX_IDS: ReadonlySet<string> = new Set([
+  'ember_trail',
+  'ember_vanish',
+  'ember_appear',
+  'frost_blink',
+  'frost_shatter',
+  'frost_appear',
+  'void_trail',
+  'crimson_lightning',
+  'evasive_burst',
+  'frost_ring',
+]);
+
+const IMPACT_VFX_IDS: ReadonlySet<string> = new Set([
+  'ground_crack',
+  'void_shockwave',
+  'ice_pillar_slam',
+  'land_dust',
+]);
 
 function wrapAngleRad(a: number): number {
   let r = a;
@@ -138,7 +206,11 @@ export class SandboxCombatController {
   private p1Yaw = 0;
   private p1PrevYaw = 0;
   private p1DashCooldown = 0;
-  private p1ComboStep: 0 | 1 | 2 = 0;
+  private p1ComboStep = 0;
+  private p1EvasiveCooldown = 0;
+  private m1ChainGraceSec = 0;
+  private m1GraceStep = 0;
+  private m1GraceClipId: string | null = null;
   private lockedOn = false;
   private debugFrozen = false;
 
@@ -146,6 +218,14 @@ export class SandboxCombatController {
   private activeAttackBone: JointBoneName = 'JNT_Hand_L';
   private activeAttackKnockback = 4.5;
   private activeAttackImpactFrames = 0;
+  private readonly activeAttackFlags: AttackFlags = {
+    launch: false,
+    guardBreak: false,
+    blackFlash: false,
+  };
+  private readonly teleportResolver = new TeleportSafetyResolver();
+  private readonly clipMeta = new Map<string, CombatAnimationClip>();
+  private p2Reacting = false;
 
   private p2Hp = MAX_HP;
   private readonly p2Pos = new THREE.Vector3();
@@ -173,6 +253,8 @@ export class SandboxCombatController {
   private readonly scratchPos = new THREE.Vector3();
   private readonly scratchHitPos = new THREE.Vector3();
   private readonly scratchRecoilDir = new THREE.Vector3();
+  private readonly scratchDir = new THREE.Vector3();
+  private readonly scratchTarget = new THREE.Vector3();
   private readonly hurtboxes: HurtboxVolume[];
 
   constructor(config: SandboxCombatConfig) {
@@ -189,6 +271,7 @@ export class SandboxCombatController {
     for (const clip of COMBAT_ANIMATION_CLIPS) {
       this.p1Evaluator.registerClip(clip);
       this.p2Evaluator.registerClip(clip);
+      this.clipMeta.set(clip.id, clip);
     }
 
     this.p1Evaluator.bindRig(this.p1.bones);
@@ -237,6 +320,7 @@ export class SandboxCombatController {
     this.p2Hp = MAX_HP;
     this.p2HitFlash = 0;
     this.p2HitstunSec = 0;
+    this.p2Reacting = false;
     this.p2Vel.set(0, 0, 0);
     this.p2Evaluator.playClip('Idle', { blendFrames: 0 });
     this.applyVisualTransforms(1);
@@ -285,7 +369,30 @@ export class SandboxCombatController {
   public debugResumeLive(): void {
     this.debugFrozen = false;
     this.p1State = 'IDLE';
+    this.p1ComboStep = 0;
     this.p1Evaluator.playClip('Idle', { blendFrames: 4 });
+  }
+
+  /** Plays any registered clip live on P1 (events, hitboxes, root motion, teleports). */
+  public debugPlayClip(clipId: string): boolean {
+    const clip = this.clipMeta.get(clipId);
+    if (!clip) return false;
+    this.debugFrozen = false;
+    this.p1ComboStep = 0;
+    let state: CombatFighterState = 'ATTACK';
+    if (clip.loop) state = 'IDLE';
+    else if (clip.id === 'Knockback_Air') state = 'LAUNCHED';
+    else if (clip.id === 'Guard_Break_Stagger') state = 'GUARD_CRUSH';
+    else if (clip.category === 'hitstun') state = 'HITSTUN';
+    else if (clip.category === 'evasive') state = 'DASH';
+    else if (clip.category === 'block') state = 'PARRY';
+    else if (clip.category === 'ultimate') state = 'AWAKENING';
+    this.startAction(clipId, state, 2, clip.category !== 'hitstun');
+    return true;
+  }
+
+  public getClipTotalFrames(clipId: string): number {
+    return this.clipMeta.get(clipId)?.totalFrames ?? 1;
   }
 
   public stepFixed(fixedDt: number): HitstopStepResult {
@@ -321,6 +428,8 @@ export class SandboxCombatController {
     this.p2PrevYaw = this.p2Yaw;
 
     this.p1DashCooldown = Math.max(0, this.p1DashCooldown - dt);
+    this.p1EvasiveCooldown = Math.max(0, this.p1EvasiveCooldown - dt);
+    this.m1ChainGraceSec = Math.max(0, this.m1ChainGraceSec - dt);
     this.p2HitFlash = Math.max(0, this.p2HitFlash - dt * 5.2);
     this.p2HitstunSec = Math.max(0, this.p2HitstunSec - dt);
     this.p2TimeSinceHit += dt;
@@ -396,7 +505,13 @@ export class SandboxCombatController {
       lockedOn: this.lockedOn,
       comboCount: this.comboCount,
       debugFrozen: this.debugFrozen,
+      p1Moveset: this.getP1Moveset(),
     };
+  }
+
+  private getP1Moveset(): FighterMoveset | null {
+    const id = this.p1.spec.id;
+    return id === 'kai' || id === 'sora' || id === 'vex' ? FIGHTER_MOVESETS[id] : null;
   }
 
   private stepP1InputAndState(dt: number): void {
@@ -412,36 +527,37 @@ export class SandboxCombatController {
       this.moveDir.normalize();
     }
 
+    const inFreeState =
+      this.p1State === 'IDLE' || this.p1State === 'MOVE' || this.p1State === 'BLOCK';
     const canCancelAction =
-      this.p1State === 'IDLE' ||
-      this.p1State === 'MOVE' ||
-      this.p1Evaluator.isInCancelWindow() ||
-      this.p1Evaluator.isFinished();
+      inFreeState || this.p1Evaluator.isInCancelWindow() || this.p1Evaluator.isFinished();
 
-    if (canCancelAction && this.p1DashCooldown <= 0 && this.keyboard.consumeAction('dash_evasive')) {
-      this.startDash(hasMoveInput ? this.moveDir : null);
+    // Evasive / Ragdoll Cancel: Space bursts out of hitstun, launch, or Guard Crush.
+    if (
+      EVASIVE_CANCEL_STATES.has(this.p1State) &&
+      this.p1EvasiveCooldown <= 0 &&
+      this.keyboard.consumeAction('dash_evasive')
+    ) {
+      this.p1EvasiveCooldown = EVASIVE_COOLDOWN_SEC;
+      this.startEvasive();
       return;
     }
 
-    if (canCancelAction && this.keyboard.consumeAction('m1')) {
-      if (this.p1State === 'ATTACK' && this.p1ComboStep === 1 && this.p1Evaluator.isInCancelWindow()) {
-        this.startM1Attack(2);
-      } else {
-        this.startM1Attack(1);
-      }
+    if (canCancelAction && this.tryStartAction(hasMoveInput, snap.holdingJumpUp)) {
       return;
     }
 
-    if ((this.p1State === 'ATTACK' || this.p1State === 'DASH') && this.p1Evaluator.isFinished()) {
-      this.flushP1Hitboxes();
-      this.p1ComboStep = 0;
-      if (hasMoveInput) {
-        this.p1State = 'MOVE';
-        this.p1Evaluator.playClip('AnimeSprint', { blendFrames: 5 });
+    if (this.p1State === 'PARRY' && this.p1Evaluator.isFinished()) {
+      if (snap.holdingBlock) {
+        this.p1State = 'BLOCK';
+        this.p1Evaluator.playClip('Block_Idle', { blendFrames: 3 });
       } else {
-        this.p1State = 'IDLE';
-        this.p1Evaluator.playClip('Idle', { blendFrames: 6 });
+        this.returnToNeutral(hasMoveInput);
       }
+    } else if (this.p1State === 'BLOCK' && !snap.holdingBlock) {
+      this.returnToNeutral(hasMoveInput);
+    } else if (ONE_SHOT_STATES.has(this.p1State) && this.p1Evaluator.isFinished()) {
+      this.returnToNeutral(hasMoveInput);
     }
 
     let angularVelY = 0;
@@ -485,7 +601,12 @@ export class SandboxCombatController {
         }
       }
     } else {
-      const drag = this.p1State === 'DASH' ? 6.2 : 11.5;
+      const drag =
+        this.p1State === 'DASH' || this.p1State === 'EVASIVE'
+          ? 6.2
+          : this.p1State === 'BLOCK' || this.p1State === 'PARRY'
+            ? 18
+            : 11.5;
       this.p1Vel.multiplyScalar(Math.max(0, 1 - dt * drag));
     }
 
@@ -513,21 +634,229 @@ export class SandboxCombatController {
     this.audio.playCombatTone(420, 0.09, 'triangle');
   }
 
-  private startM1Attack(step: 1 | 2): void {
-    this.flushP1Hitboxes();
-    this.p1State = 'ATTACK';
-    this.p1ComboStep = step;
-
-    const distToP2 = this.p1Pos.distanceTo(this.p2Pos);
-    if (this.lockedOn || distToP2 < 4.2) {
-      this.p1Yaw = Math.atan2(this.p2Pos.x - this.p1Pos.x, this.p2Pos.z - this.p1Pos.z);
+  /** Priority: Dash/Evasive > Awakening > Specials > Heavy > M1 > Block/Parry. */
+  private tryStartAction(hasMoveInput: boolean, holdingJumpUp: boolean): boolean {
+    // Holding Space through the M1-3 cancel window turns the 4th hit into the Uppercut.
+    const afterRoundhouse =
+      (this.p1State === 'ATTACK' && this.p1ComboStep === 3) ||
+      (this.m1ChainGraceSec > 0 && this.m1GraceStep === 3);
+    const uppercutModifier = afterRoundhouse && holdingJumpUp;
+    if (
+      !uppercutModifier &&
+      this.p1DashCooldown <= 0 &&
+      this.keyboard.consumeAction('dash_evasive')
+    ) {
+      if (hasMoveInput) {
+        this.startDash(this.moveDir);
+      } else {
+        this.p1DashCooldown = DASH_COOLDOWN_SEC;
+        this.startEvasive();
+      }
+      return true;
     }
 
-    const clipId = step === 1 ? 'M1_1_Jab' : 'M1_2_Cross';
+    const moveset = this.getP1Moveset();
+    if (this.keyboard.consumeAction('awakening') && moveset) {
+      this.p1ComboStep = 0;
+      this.startAction(moveset.awakening, 'AWAKENING', 3, true);
+      this.p1Vel.set(0, 0, 0);
+      return true;
+    }
+
+    for (let i = 0; i < SPECIAL_ACTIONS.length; i++) {
+      const action = SPECIAL_ACTIONS[i];
+      if (!action || !this.keyboard.consumeAction(action)) continue;
+      const clipId = moveset?.specials[i];
+      if (clipId) {
+        this.p1ComboStep = 0;
+        this.startAction(clipId, 'ATTACK', 2, true);
+        return true;
+      }
+    }
+
+    if (this.keyboard.consumeAction('heavy')) {
+      this.p1ComboStep = 0;
+      this.startAction('Heavy_GuardBreak', 'ATTACK', 2, true);
+      return true;
+    }
+
+    if (this.keyboard.consumeAction('m1')) {
+      this.startNextM1(holdingJumpUp);
+      return true;
+    }
+
+    if (this.keyboard.consumeAction('block')) {
+      this.p1ComboStep = 0;
+      this.startAction('Parry_Flash', 'PARRY', 1, true);
+      this.p1Vel.set(0, 0, 0);
+      return true;
+    }
+
+    return false;
+  }
+
+  /** M1 4-hit chain: Jab -> Cross -> Roundhouse -> Downslam (or Uppercut -> Air Downslam). */
+  private startNextM1(holdingJumpUp: boolean): void {
+    const inWindow = this.p1State === 'ATTACK' && this.p1Evaluator.isInCancelWindow();
+    const inGrace =
+      !inWindow &&
+      this.m1ChainGraceSec > 0 &&
+      (this.p1State === 'IDLE' || this.p1State === 'MOVE');
+    const chaining = inWindow || inGrace;
+    if (inGrace) {
+      this.p1ComboStep = this.m1GraceStep;
+    }
+    const activeClip = inGrace ? this.m1GraceClipId : this.p1Evaluator.getActiveClipId();
+    this.m1ChainGraceSec = 0;
+
+    let step = 1;
+    let clipId = 'M1_1_Jab';
+    if (chaining && activeClip === 'M1_4_Uppercut') {
+      step = 5;
+      clipId = 'M1_4_Downslam';
+    } else if (chaining && this.p1ComboStep === 1) {
+      step = 2;
+      clipId = 'M1_2_Cross';
+    } else if (chaining && this.p1ComboStep === 2) {
+      step = 3;
+      clipId = 'M1_3_Roundhouse';
+    } else if (chaining && this.p1ComboStep === 3) {
+      step = 4;
+      clipId = holdingJumpUp ? 'M1_4_Uppercut' : 'M1_4_Downslam';
+      if (holdingJumpUp) {
+        // The held Space was the uppercut modifier, not a dash request.
+        this.keyboard.consumeAction('dash_evasive');
+      }
+    }
+
+    this.p1ComboStep = step;
+    this.startAction(clipId, 'ATTACK', step === 1 ? 2 : 1, true);
+  }
+
+  /** Snapshot-Pose Interrupt: flush hitboxes, face the target, and blend into the clip. */
+  private startAction(
+    clipId: string,
+    state: CombatFighterState,
+    blendFrames: number,
+    faceTarget: boolean,
+  ): void {
+    this.flushP1Hitboxes();
+    this.p1State = state;
+
+    if (faceTarget) {
+      const distToP2 = this.p1Pos.distanceTo(this.p2Pos);
+      if (this.lockedOn || distToP2 < SPECIAL_FACE_RANGE) {
+        this.p1Yaw = Math.atan2(this.p2Pos.x - this.p1Pos.x, this.p2Pos.z - this.p1Pos.z);
+      }
+    }
+
     this.p1Evaluator.playClip(clipId, {
-      blendFrames: step === 1 ? 2 : 1,
+      blendFrames,
       onFlushHitboxes: () => this.flushP1Hitboxes(),
     });
+  }
+
+  private startEvasive(): void {
+    this.p1ComboStep = 0;
+    this.startAction('Evasive_Cancel', 'EVASIVE', 0, true);
+    this.juice.triggerDashFovPunch(12);
+    this.vfxPool.spawnDashRing(this.p1Pos, this.p1Yaw);
+  }
+
+  private returnToNeutral(hasMoveInput: boolean): void {
+    this.flushP1Hitboxes();
+    if (this.p1State === 'ATTACK' && this.p1ComboStep >= 1 && this.p1ComboStep <= 4) {
+      this.m1ChainGraceSec = M1_CHAIN_GRACE_SEC;
+      this.m1GraceStep = this.p1ComboStep;
+      this.m1GraceClipId = this.p1Evaluator.getActiveClipId();
+    }
+    this.p1ComboStep = 0;
+    if (hasMoveInput) {
+      this.p1State = 'MOVE';
+      this.p1Evaluator.playClip('AnimeSprint', { blendFrames: 5 });
+    } else {
+      this.p1State = 'IDLE';
+      this.p1Evaluator.playClip('Idle', { blendFrames: 6 });
+    }
+  }
+
+  /**
+   * Teleport Follow-Up: raycasts the arena before snapping P1 behind the launched target's
+   * trajectory ('behind') or back in close on the current side ('above'; the clip supplies
+   * the airborne height), rotating into open space near walls and buildings.
+   */
+  private handleTeleportFollowup(ev: CombatClipEvent): void {
+    const mode = String(ev.payload?.['mode'] ?? 'behind');
+    const distance = Number(ev.payload?.['distance'] ?? 1.3);
+
+    this.scratchDir.subVectors(this.p2Pos, this.p1Pos).setY(0);
+    if (this.scratchDir.lengthSq() < 1e-4) {
+      this.scratchDir.set(Math.sin(this.p1Yaw), 0, Math.cos(this.p1Yaw));
+    }
+    this.scratchDir.normalize();
+    if (mode !== 'behind') {
+      this.scratchDir.negate();
+    }
+
+    this.vfxPool.spawnDashRing(this.p1Pos, this.p1Yaw);
+
+    const arrival = this.teleportResolver.resolveArrival({
+      targetPosition: this.scratchTarget.set(this.p2Pos.x, 1.0, this.p2Pos.z),
+      launchDirection: this.scratchDir,
+      desiredDistance: distance,
+      wallClearance: FIGHTER_RADIUS + 0.3,
+      arenaColliders: this.arena.colliders,
+    });
+
+    this.p1Pos.set(arrival.position.x, 0, arrival.position.z);
+    clampToArenaAndObstacles(
+      this.p1Pos,
+      FIGHTER_RADIUS,
+      this.arena.boundsRadius,
+      this.arena.obstacles,
+    );
+    this.p1PrevPos.copy(this.p1Pos);
+    this.p1Vel.set(0, 0, 0);
+    this.p1Yaw = Math.atan2(this.p2Pos.x - this.p1Pos.x, this.p2Pos.z - this.p1Pos.z);
+    this.p1PrevYaw = this.p1Yaw;
+    this.p1State = 'CINEMATIC_FOLLOWUP';
+
+    this.vfxPool.spawnDashRing(this.p1Pos, this.p1Yaw);
+    this.juice.triggerDashFovPunch(12);
+    this.audio.playCombatTone(640, 0.07, 'triangle');
+  }
+
+  private handleP1Vfx(ev: CombatClipEvent): void {
+    const id = ev.id ?? '';
+    if (BLINK_VFX_IDS.has(id)) {
+      this.vfxPool.spawnDashRing(this.p1Pos, this.p1Yaw);
+    } else if (IMPACT_VFX_IDS.has(id)) {
+      this.scratchHitPos.set(
+        this.p1Pos.x + Math.sin(this.p1Yaw) * 0.8,
+        0.3,
+        this.p1Pos.z + Math.cos(this.p1Yaw) * 0.8,
+      );
+      this.vfxPool.spawnHitSpark(this.scratchHitPos, true);
+      this.juice.addTrauma(0.35);
+    } else if (id === 'awakening_burst') {
+      this.scratchHitPos.set(this.p1Pos.x, 1.25, this.p1Pos.z);
+      this.vfxPool.spawnHitSpark(this.scratchHitPos, true);
+      this.vfxPool.spawnDashRing(this.p1Pos, this.p1Yaw);
+      this.juice.addTrauma(0.6);
+      this.juice.triggerHitFovPunch(-8);
+      const impactFrames = Number(ev.payload?.['impactFrames'] ?? 0);
+      if (impactFrames >= 2) {
+        this.juice.triggerImpactFrames(impactFrames);
+      }
+      this.audio.duckBgm(0.6, 0.2);
+    } else if (id === 'parry_flash') {
+      this.scratchHitPos.set(
+        this.p1Pos.x + Math.sin(this.p1Yaw) * 0.45,
+        1.35,
+        this.p1Pos.z + Math.cos(this.p1Yaw) * 0.45,
+      );
+      this.vfxPool.spawnHitSpark(this.scratchHitPos, false);
+    }
   }
 
   private handleP1ClipEvents(events: readonly CombatClipEvent[]): void {
@@ -542,7 +871,19 @@ export class SandboxCombatController {
           this.audio.playCombatTone(310, 0.06, 'sine');
         } else if (ev.id === 'swing_heavy') {
           this.audio.playCombatTone(210, 0.09, 'sawtooth');
+        } else if (ev.id === 'dash_whoosh') {
+          this.audio.playCombatTone(420, 0.09, 'triangle');
+        } else if (ev.id === 'parry_ting') {
+          this.audio.playCombatTone(1180, 0.08, 'sine', 0.16);
+        } else if (ev.id === 'black_flash') {
+          this.audio.playCombatTone(70, 0.24, 'sawtooth', 0.3);
+        } else if (ev.id === 'awakening_roar') {
+          this.audio.playCombatTone(96, 0.42, 'sawtooth', 0.26);
         }
+      } else if (ev.type === 'vfx') {
+        this.handleP1Vfx(ev);
+      } else if (ev.type === 'teleport_followup') {
+        this.handleTeleportFollowup(ev);
       } else if (ev.type === 'hitbox_on') {
         const id = ev.id ?? 'p1_hit';
         const bone = (ev.payload?.['bone'] as JointBoneName | undefined) ?? 'JNT_Hand_L';
@@ -557,6 +898,9 @@ export class SandboxCombatController {
         this.activeAttackBone = bone;
         this.activeAttackKnockback = knockback;
         this.activeAttackImpactFrames = impactFrames;
+        this.activeAttackFlags.launch = ev.payload?.['launch'] === true;
+        this.activeAttackFlags.guardBreak = ev.payload?.['guardBreak'] === true;
+        this.activeAttackFlags.blackFlash = ev.payload?.['blackFlash'] === true;
 
         this.hitboxSystem.registerHitbox({
           id,
@@ -565,7 +909,7 @@ export class SandboxCombatController {
           damage,
           guardDamage,
           hitstopMs,
-          guardBreaks: false,
+          guardBreaks: this.activeAttackFlags.guardBreak,
           hitTargets: new Set<string>(),
         });
       } else if (ev.type === 'hitbox_off') {
@@ -604,7 +948,25 @@ export class SandboxCombatController {
       }
       this.p2TimeSinceHit = 0;
       this.p2HitFlash = 1.0;
-      this.p2HitstunSec = 0.28;
+
+      const isHeavy = hit.damage >= 11;
+      const flags = this.activeAttackFlags;
+      let reactionClip = 'Hitstun_Light';
+      let stunSec = 0.3;
+      if (flags.guardBreak) {
+        reactionClip = 'Guard_Break_Stagger';
+        stunSec = GUARD_CRUSH_FRAMES / 60;
+      } else if (flags.launch) {
+        reactionClip = 'Knockback_Air';
+        stunSec = 0.66;
+      } else if (isHeavy) {
+        reactionClip = 'Hitstun_Heavy';
+        stunSec = 0.5;
+      }
+      this.p2HitstunSec = stunSec;
+      this.p2Reacting = true;
+      // Hitstun / Guard Crush use a 0-1f snapshot blend (Rule 02)
+      this.p2Evaluator.playClip(reactionClip, { blendFrames: 1 });
 
       this.comboCount++;
       this.comboTimer = 0;
@@ -617,9 +979,11 @@ export class SandboxCombatController {
       }
       this.p2Vel.copy(this.scratchRecoilDir).multiplyScalar(this.activeAttackKnockback);
 
-      const isHeavy = hit.damage >= 11;
-      this.hitstop.trigger(hit.hitstopMs, false);
-      this.juice.addTrauma(isHeavy ? 0.68 : 0.42);
+      this.hitstop.trigger(hit.hitstopMs, flags.launch);
+      this.juice.addTrauma(flags.blackFlash ? 0.95 : isHeavy ? 0.68 : 0.42);
+      if (flags.blackFlash) {
+        this.audio.duckBgm(0.5, 0.2);
+      }
       this.juice.triggerHitFovPunch(isHeavy ? -8 : -5.5);
       this.juice.applyDirectionalRecoil(this.scratchRecoilDir, isHeavy ? 3.2 : 1.9);
       if (this.activeAttackImpactFrames >= 2) {
@@ -672,6 +1036,11 @@ export class SandboxCombatController {
       this.arena.obstacles,
     );
     this.resolveFighterSeparation();
+
+    if (this.p2Reacting && this.p2HitstunSec <= 0 && this.p2Evaluator.isFinished()) {
+      this.p2Reacting = false;
+      this.p2Evaluator.playClip('Idle', { blendFrames: 8 });
+    }
 
     if (this.p2HitstunSec <= 0) {
       const targetYaw = Math.atan2(this.p1Pos.x - this.p2Pos.x, this.p1Pos.z - this.p2Pos.z);

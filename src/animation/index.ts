@@ -59,8 +59,11 @@ export {
 export {
   ANIME_SPRINT_CLIP,
   COMBAT_ANIMATION_CLIPS,
+  FIGHTER_MOVESETS,
   FLASH_STEP_DASH_CLIP,
   IDLE_CLIP,
   M1_1_JAB_CLIP,
   M1_2_CROSS_CLIP,
+  type FighterMoveset,
 } from './clips/index.ts';
+export { EASE, hit, mix, poseClip, type BonePose, type Pose, type PoseKey } from './clips/clip-kit.ts';

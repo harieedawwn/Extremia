@@ -8,3 +8,8 @@ export {
   type SandboxSwitcherCallbacks,
   type SandboxSwitcherState,
 } from './sandbox-switcher.ts';
+export {
+  ClipInspector,
+  type ClipInspectorCallbacks,
+  type ClipInspectorEntry,
+} from './clip-inspector.ts';
