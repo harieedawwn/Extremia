@@ -1,0 +1,40 @@
+export {
+  EASING_PRESETS,
+  evaluateCubicBezier,
+  evaluateEasing,
+  geodesicSlerpExtrapolate,
+} from './bezier-slerp.ts';
+export {
+  CombatPoseEvaluator,
+  compileCombatClip,
+  computeVolumePreservingStretch,
+  type AnimDebugHandle,
+  type BonePoseSample,
+  type InterruptBlendConfig,
+  type RigPoseSnapshot,
+} from './combat-pose-evaluator.ts';
+export {
+  BONE_EULER_ORDER,
+  DEFORM_BONE_NAMES,
+  JOINT_BONE_NAMES,
+  RIG_BONE_COUNTS,
+  mirrorEulerDeg,
+  mirrorJointBoneName,
+  type AuthoringEulerOrder,
+  type BoneKeyframe,
+  type BoneTrackMap,
+  type ClipCategory,
+  type CombatAnimationClip,
+  type CombatClipEvent,
+  type CombatEventType,
+  type CompiledBoneKeyframe,
+  type CompiledCombatClip,
+  type CubicBezierTuple,
+  type DeformBoneName,
+  type EasingPreset,
+  type EasingSpec,
+  type JointBoneName,
+  type RigBoneName,
+  type Vec3Tuple,
+} from './motor6d-combat-schema.ts';
+export { COMBAT_ANIMATION_CLIPS } from './clips/index.ts';

@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.vite/
+*.local
+.DS_Store
+*.log
+android/app/build/
+android/.gradle/
+*.keystore
+*.jks
