@@ -1,8 +1,14 @@
 import * as THREE from 'three';
+import type { ImpactFramePhase } from '../vfx/combat-juice-controller.ts';
+import {
+  createMonochromeMrtOverrideMaterial,
+  createOccluderDepthMaterial,
+} from './cel-material.ts';
 
 export interface HybridCelRendererConfig {
   canvas: HTMLCanvasElement;
   lowResHeight?: number;
+  arenaMaxHeight?: number;
   outlineColor?: THREE.ColorRepresentation;
   backgroundColor?: THREE.ColorRepresentation;
 }
@@ -11,10 +17,23 @@ export interface AdaptiveDprStatus {
   currentDpr: number;
   targetLowResWidth: number;
   targetLowResHeight: number;
+  arenaWidth: number;
+  arenaHeight: number;
   isMobileTier: boolean;
 }
 
-const RESOLVE_VERTEX_SHADER = /* glsl */ `
+export interface HybridRenderFrameParams {
+  arenaScene: THREE.Scene;
+  occluderScene: THREE.Scene;
+  fighterScene: THREE.Scene;
+  camera: THREE.PerspectiveCamera;
+  impactFramePhase?: ImpactFramePhase;
+  speedLineIntensity?: number;
+  vfxNoiseTexture?: THREE.Texture | null;
+  elapsedTimeSec?: number;
+}
+
+const FULLSCREEN_VERTEX_SHADER = /* glsl */ `
 out vec2 vUv;
 
 void main() {
@@ -23,7 +42,7 @@ void main() {
 }
 `;
 
-const RESOLVE_FRAGMENT_SHADER = /* glsl */ `
+const RESOLVE_OUTLINE_FRAGMENT_SHADER = /* glsl */ `
 precision highp float;
 
 uniform sampler2D uColorTex;
@@ -31,7 +50,6 @@ uniform sampler2D uMetaTex;
 uniform sampler2D uDepthTex;
 uniform vec2 uLowResSize;
 uniform vec3 uOutlineColor;
-uniform vec3 uBgColor;
 uniform float uCameraNear;
 uniform float uCameraFar;
 
@@ -70,7 +88,6 @@ void main() {
   vec4 mCenter = texelFetch(uMetaTex, texel, 0);
   float dCenterRaw = texelFetch(uDepthTex, texel, 0).r;
 
-  // 5-tap texelFetch outline detection (objectId + normal + grazing-protected depth)
   ivec2 tL = clamp(texel + ivec2(-1, 0), ivec2(0), maxCoord);
   ivec2 tR = clamp(texel + ivec2(1, 0), ivec2(0), maxCoord);
   ivec2 tD = clamp(texel + ivec2(0, -1), ivec2(0), maxCoord);
@@ -81,50 +98,133 @@ void main() {
   vec4 mD = texelFetch(uMetaTex, tD, 0);
   vec4 mU = texelFetch(uMetaTex, tU, 0);
 
+  float dL = texelFetch(uDepthTex, tL, 0).r;
+  float dR = texelFetch(uDepthTex, tR, 0).r;
+  float dD = texelFetch(uDepthTex, tD, 0).r;
+  float dU = texelFetch(uDepthTex, tU, 0).r;
+
   float idC = mCenter.b;
-  float idDiff = max(
-    max(abs(idC - mL.b), abs(idC - mR.b)),
-    max(abs(idC - mD.b), abs(idC - mU.b))
-  );
+  bool hasFighter = idC > 0.001;
+  bool isEmissiveVfx = cCenter.a > 0.5;
+  vec3 outlineSrgb = linearToSrgb(uOutlineColor);
 
-  bool hasForeground = dCenterRaw < 0.9999;
-  bool neighborForeground =
-    texelFetch(uDepthTex, tL, 0).r < 0.9999 ||
-    texelFetch(uDepthTex, tR, 0).r < 0.9999 ||
-    texelFetch(uDepthTex, tD, 0).r < 0.9999 ||
-    texelFetch(uDepthTex, tU, 0).r < 0.9999;
-
-  float outline = 0.0;
-
-  if (hasForeground) {
-    vec3 nC = decodeOctahedral(mCenter.rg);
-    float minDot = min(
-      min(dot(nC, decodeOctahedral(mL.rg)), dot(nC, decodeOctahedral(mR.rg))),
-      min(dot(nC, decodeOctahedral(mD.rg)), dot(nC, decodeOctahedral(mU.rg)))
-    );
-
-    float dC = linearizeDepth(dCenterRaw);
-    float dMaxDiff = max(
-      max(abs(dC - linearizeDepth(texelFetch(uDepthTex, tL, 0).r)), abs(dC - linearizeDepth(texelFetch(uDepthTex, tR, 0).r))),
-      max(abs(dC - linearizeDepth(texelFetch(uDepthTex, tD, 0).r)), abs(dC - linearizeDepth(texelFetch(uDepthTex, tU, 0).r)))
-    );
-
-    // Grazing-angle protection prevents flat planes from turning black at shallow view angles
-    float grazingBoost = mix(2.2, 1.0, clamp(abs(nC.z), 0.0, 1.0));
-    float depthThreshold = (0.18 + dC * 0.045) * grazingBoost;
-
-    if (idDiff > 0.002 || minDot < 0.72 || dMaxDiff > depthThreshold || mCenter.a > 0.5) {
-      outline = 1.0;
+  if (hasFighter) {
+    if (isEmissiveVfx) {
+      // Pure glowing combat VFX skips ink outline overwrite
+      fragColor = vec4(cCenter.rgb, 1.0);
+      return;
     }
-  } else if (neighborForeground && idDiff > 0.002) {
-    // 1px outer silhouette ink border on the background side
-    outline = 1.0;
+
+    vec3 nC = decodeOctahedral(mCenter.rg);
+    float dC = linearizeDepth(dCenterRaw);
+    float grazingBoost = mix(2.2, 1.0, clamp(abs(nC.z), 0.0, 1.0));
+    float depthThreshold = (0.16 + dC * 0.04) * grazingBoost;
+
+    float outline = mCenter.a > 0.5 ? 1.0 : 0.0;
+
+    // Check 4 neighbors: only trigger interior/part-id outlines against other fighter pixels
+    // (never bleed outlines from an occluding pillar sitting in front of the fighter)
+    vec4 neighbors[4] = vec4[4](mL, mR, mD, mU);
+    float nDepths[4] = float[4](dL, dR, dD, dU);
+    for (int i = 0; i < 4; i++) {
+      float nId = neighbors[i].b;
+      if (nId > 0.001) {
+        float nLinD = linearizeDepth(nDepths[i]);
+        // Draw separating ink line on the closer pixel when objectId differs
+        if (abs(idC - nId) > 0.002 && dC <= nLinD + 0.04) {
+          outline = 1.0;
+        }
+        float nDot = dot(nC, decodeOctahedral(neighbors[i].rg));
+        if (nDot < 0.36) {
+          outline = 1.0;
+        }
+        if (abs(dC - nLinD) > depthThreshold && dC < nLinD) {
+          outline = 1.0;
+        }
+      }
+    }
+
+    vec3 finalRgb = mix(cCenter.rgb, outlineSrgb, outline);
+    fragColor = vec4(finalRgb, 1.0);
+    return;
   }
 
-  vec3 baseRgb = hasForeground ? cCenter.rgb : linearToSrgb(uBgColor);
-  vec3 finalRgb = mix(baseRgb, linearToSrgb(uOutlineColor), outline);
+  // Empty/background pixel: draw 1px outer silhouette ink border ONLY if a neighbor is a fighter
+  // AND this pixel is NOT an occluding pillar/floor sitting in front of that fighter!
+  bool drawOuterInk = false;
+  float eps = 0.00025;
+  if (mL.b > 0.001 && dCenterRaw >= dL - eps) drawOuterInk = true;
+  if (mR.b > 0.001 && dCenterRaw >= dR - eps) drawOuterInk = true;
+  if (mD.b > 0.001 && dCenterRaw >= dD - eps) drawOuterInk = true;
+  if (mU.b > 0.001 && dCenterRaw >= dU - eps) drawOuterInk = true;
 
-  fragColor = vec4(finalRgb, 1.0);
+  if (drawOuterInk) {
+    fragColor = vec4(outlineSrgb, 1.0);
+    return;
+  }
+
+  // Fully transparent: clean 720p arena shows through with zero background shimmer
+  fragColor = vec4(0.0, 0.0, 0.0, 0.0);
+}
+`;
+
+const COMPOSITE_SHARP_BILINEAR_FRAGMENT_SHADER = /* glsl */ `
+precision highp float;
+
+uniform sampler2D uArenaTex;
+uniform sampler2D uResolvedLowResTex;
+uniform sampler2D uVfxNoiseTex;
+uniform vec2 uLowResSize;
+uniform float uSpeedLineIntensity;
+uniform float uTime;
+uniform int uImpactPhase;
+uniform int uHasVfxNoise;
+
+in vec2 vUv;
+out vec4 fragColor;
+
+void main() {
+  vec4 arena = texture(uArenaTex, vUv);
+
+  // Exact 1-tap fwidth() Sharp-Bilinear upscale (zero half-texel shift)
+  vec2 q = vUv * uLowResSize - 0.5;
+  vec2 qi = floor(q);
+  vec2 qf = q - qi;
+  vec2 fw = max(fwidth(q), vec2(1e-4));
+  vec2 smoothF = clamp((qf - 0.5) / fw + 0.5, 0.0, 1.0);
+  vec2 sharpUv = (qi + 0.5 + smoothF) / uLowResSize;
+
+  vec4 fg = texture(uResolvedLowResTex, sharpUv);
+
+  vec3 arenaRgb = arena.rgb;
+  if (uImpactPhase == 2) {
+    // Monochrome impact frame 1-2: push arena into high-contrast stark black/white
+    float lum = dot(arenaRgb, vec3(0.299, 0.587, 0.114));
+    arenaRgb = vec3(step(0.45, lum) * 0.15);
+  }
+
+  // Premultiplied alpha composite: crisp low-res fighters/VFX over 720p cel arena
+  vec3 color = fg.rgb + arenaRgb * (1.0 - fg.a);
+
+  // Seam-free circular-lookup anime speed-lines on dash / heavy impact
+  if (uSpeedLineIntensity > 0.01 && uHasVfxNoise == 1) {
+    vec2 centered = vUv * 2.0 - 1.0;
+    float radius = length(centered);
+    vec2 dir = centered / max(radius, 1e-4);
+    // Seam-free circular UV lookup (no atan discontinuity)
+    vec2 circularUv = dir * 0.35 + vec2(0.5) + vec2(uTime * 1.4, -uTime * 0.9);
+    float streak = texture(uVfxNoiseTex, circularUv).a;
+    float radialMask = smoothstep(0.48, 1.08, radius);
+    float line = step(0.62, streak) * radialMask * uSpeedLineIntensity * 0.55;
+    color = mix(color, vec3(1.0), line);
+  }
+
+  // Zero-FBO Impact Frame 0: crisp full-screen color inversion
+  if (uImpactPhase == 1) {
+    color = vec3(1.0) - color;
+  }
+
+  fragColor = vec4(color, 1.0);
 }
 `;
 
@@ -134,24 +234,40 @@ const STEP_UP_MS = 11.0;
 const STEP_UP_HOLD_SEC = 4.0;
 
 /**
- * Hybrid Resolution Architecture B Renderer (Milestone 0 foundation):
- * - Single-Pass WebGL2 MRT (gColor + gMeta + DepthTexture) at 270p-360p for crisp fighters/VFX.
- * - 5-tap texelFetch 1px ink outline resolve onto a depth:false, stencil:false default backbuffer.
- * - Adaptive DPR with hysteresis (mobile <= 1.5 / 720p cap, PC <= 2.0).
- * - Mandatory 2-pass preWarm() before first gameplay frame.
+ * Full Hybrid Resolution Architecture B Renderer (Rule 01):
+ * - Pass 1: Clean 720p cel-shaded 3D arena rendered into arenaTarget (depthBuffer: true).
+ * - Pass 2: Low-res (270p-360p) Occluder Depth Pre-Pass (colorWrite: false) into mrtTarget.
+ * - Pass 3: Low-res Single-Pass WebGL2 MRT (gColor + gMeta + DepthTexture, 96 bpp tile-safe) for fighters & VFX.
+ * - Pass 4a: 5-tap texelFetch 1px ink outline resolve into resolvedLowResTarget (LinearFilter).
+ * - Pass 4b: 1-tap fwidth() Sharp-Bilinear composite onto depth:false, stencil:false default backbuffer
+ *            with Zero-FBO Impact Frame and circular-lookup speed-line support.
  */
 export class HybridCelRenderer {
   public readonly renderer: THREE.WebGLRenderer;
+
+  private readonly arenaTarget: THREE.WebGLRenderTarget;
   private readonly mrtTarget: THREE.WebGLRenderTarget;
+  private readonly resolvedLowResTarget: THREE.WebGLRenderTarget;
+
+  private readonly occluderDepthMaterial: THREE.MeshBasicMaterial;
+  private readonly monochromeOverrideMaterial: THREE.ShaderMaterial;
+
+  private readonly fullscreenCamera: THREE.OrthographicCamera;
+  private readonly fullscreenTriGeom: THREE.BufferGeometry;
+
   private readonly resolveScene: THREE.Scene;
-  private readonly resolveCamera: THREE.OrthographicCamera;
   private readonly resolveMaterial: THREE.ShaderMaterial;
-  private readonly resolveMesh: THREE.Mesh;
+
+  private readonly compositeScene: THREE.Scene;
+  private readonly compositeMaterial: THREE.ShaderMaterial;
 
   private readonly lowResHeight: number;
+  private readonly arenaMaxHeight: number;
+  private readonly backgroundColor: THREE.Color;
   private readonly isMobileTier: boolean;
   private readonly maxDpr: number;
   private readonly minDpr: number;
+
   private currentDpr: number;
   private highFrameAccumSec = 0;
   private lowFrameAccumSec = 0;
@@ -160,6 +276,9 @@ export class HybridCelRenderer {
 
   constructor(config: HybridCelRendererConfig) {
     this.lowResHeight = config.lowResHeight ?? 360;
+    this.arenaMaxHeight = config.arenaMaxHeight ?? 720;
+    this.backgroundColor = new THREE.Color(config.backgroundColor ?? 0x6c88ab);
+
     this.isMobileTier =
       typeof window !== 'undefined' &&
       ('ontouchstart' in window || navigator.maxTouchPoints > 0);
@@ -167,7 +286,7 @@ export class HybridCelRenderer {
     this.minDpr = 0.75;
     this.currentDpr = Math.min(window.devicePixelRatio || 1, this.maxDpr);
 
-    // Rule 01: depth: false, stencil: false on default backbuffer (all 3D renders via offscreen MRT)
+    // Rule 01: depth: false, stencil: false on default backbuffer
     this.renderer = new THREE.WebGLRenderer({
       canvas: config.canvas,
       antialias: false,
@@ -177,7 +296,15 @@ export class HybridCelRenderer {
       powerPreference: 'high-performance',
     });
     this.renderer.autoClear = false;
-    this.renderer.setClearColor(new THREE.Color(config.backgroundColor ?? 0x0f1117), 1);
+
+    this.arenaTarget = new THREE.WebGLRenderTarget(1280, this.arenaMaxHeight, {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      type: THREE.UnsignedByteType,
+      format: THREE.RGBAFormat,
+      depthBuffer: true,
+      stencilBuffer: false,
+    });
 
     const depthTexture = new THREE.DepthTexture(640, this.lowResHeight, THREE.UnsignedIntType);
     depthTexture.minFilter = THREE.NearestFilter;
@@ -200,20 +327,33 @@ export class HybridCelRenderer {
       throw new Error('Failed to allocate WebGL2 MRT attachments (count: 2).');
     }
 
-    this.resolveScene = new THREE.Scene();
-    this.resolveCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    this.resolvedLowResTarget = new THREE.WebGLRenderTarget(640, this.lowResHeight, {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      type: THREE.UnsignedByteType,
+      format: THREE.RGBAFormat,
+      depthBuffer: false,
+      stencilBuffer: false,
+    });
 
-    const triGeom = new THREE.BufferGeometry();
-    triGeom.setAttribute(
+    this.occluderDepthMaterial = createOccluderDepthMaterial();
+    this.monochromeOverrideMaterial = createMonochromeMrtOverrideMaterial();
+
+    this.fullscreenCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    this.fullscreenTriGeom = new THREE.BufferGeometry();
+    this.fullscreenTriGeom.setAttribute(
       'position',
       new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3),
     );
-    triGeom.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 2, 0, 0, 2], 2));
+    this.fullscreenTriGeom.setAttribute(
+      'uv',
+      new THREE.Float32BufferAttribute([0, 0, 2, 0, 0, 2], 2),
+    );
 
     this.resolveMaterial = new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3,
-      vertexShader: RESOLVE_VERTEX_SHADER,
-      fragmentShader: RESOLVE_FRAGMENT_SHADER,
+      vertexShader: FULLSCREEN_VERTEX_SHADER,
+      fragmentShader: RESOLVE_OUTLINE_FRAGMENT_SHADER,
       depthTest: false,
       depthWrite: false,
       uniforms: {
@@ -221,16 +361,39 @@ export class HybridCelRenderer {
         uMetaTex: { value: metaAttachment },
         uDepthTex: { value: this.mrtTarget.depthTexture },
         uLowResSize: { value: new THREE.Vector2(640, this.lowResHeight) },
-        uOutlineColor: { value: new THREE.Color(config.outlineColor ?? 0x090a0e) },
-        uBgColor: { value: new THREE.Color(config.backgroundColor ?? 0x0f1117) },
+        uOutlineColor: { value: new THREE.Color(config.outlineColor ?? 0x0b0d14) },
         uCameraNear: { value: 0.1 },
-        uCameraFar: { value: 100 },
+        uCameraFar: { value: 120 },
       },
     });
 
-    this.resolveMesh = new THREE.Mesh(triGeom, this.resolveMaterial);
-    this.resolveMesh.frustumCulled = false;
-    this.resolveScene.add(this.resolveMesh);
+    const resolveMesh = new THREE.Mesh(this.fullscreenTriGeom, this.resolveMaterial);
+    resolveMesh.frustumCulled = false;
+    this.resolveScene = new THREE.Scene();
+    this.resolveScene.add(resolveMesh);
+
+    this.compositeMaterial = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3,
+      vertexShader: FULLSCREEN_VERTEX_SHADER,
+      fragmentShader: COMPOSITE_SHARP_BILINEAR_FRAGMENT_SHADER,
+      depthTest: false,
+      depthWrite: false,
+      uniforms: {
+        uArenaTex: { value: this.arenaTarget.texture },
+        uResolvedLowResTex: { value: this.resolvedLowResTarget.texture },
+        uVfxNoiseTex: { value: null },
+        uLowResSize: { value: new THREE.Vector2(640, this.lowResHeight) },
+        uSpeedLineIntensity: { value: 0 },
+        uTime: { value: 0 },
+        uImpactPhase: { value: 0 },
+        uHasVfxNoise: { value: 0 },
+      },
+    });
+
+    const compositeMesh = new THREE.Mesh(this.fullscreenTriGeom, this.compositeMaterial);
+    compositeMesh.frustumCulled = false;
+    this.compositeScene = new THREE.Scene();
+    this.compositeScene.add(compositeMesh);
   }
 
   public resize(width: number, height: number): void {
@@ -242,45 +405,118 @@ export class HybridCelRenderer {
     this.renderer.setSize(this.cssWidth, this.cssHeight, false);
 
     const aspect = this.cssWidth / this.cssHeight;
+
+    // 720p clean arena target (capped at arenaMaxHeight)
+    const arenaH = Math.min(Math.max(1, Math.round(this.cssHeight * effectiveDpr)), this.arenaMaxHeight);
+    const arenaW = Math.max(1, Math.round(arenaH * aspect));
+    this.arenaTarget.setSize(arenaW, arenaH);
+
+    // 270p-360p low-res crisp fighter/VFX MRT & outline resolve target
     const lowH = this.lowResHeight;
     const lowW = Math.max(1, Math.round(lowH * aspect));
-
     this.mrtTarget.setSize(lowW, lowH);
-    const lowResUniform = this.resolveMaterial.uniforms['uLowResSize'];
-    if (lowResUniform) {
-      (lowResUniform.value as THREE.Vector2).set(lowW, lowH);
+    this.resolvedLowResTarget.setSize(lowW, lowH);
+
+    const resolveSizeUniform = this.resolveMaterial.uniforms['uLowResSize'];
+    if (resolveSizeUniform) {
+      (resolveSizeUniform.value as THREE.Vector2).set(lowW, lowH);
     }
+    const compositeSizeUniform = this.compositeMaterial.uniforms['uLowResSize'];
+    if (compositeSizeUniform) {
+      (compositeSizeUniform.value as THREE.Vector2).set(lowW, lowH);
+    }
+  }
+
+  public setBackgroundColor(color: THREE.ColorRepresentation): void {
+    this.backgroundColor.set(color);
   }
 
   /**
-   * Executes 2 genuine renderer.render() passes behind the loading state so
-   * WebGL2 MRT shaders and GPU pipelines compile before gameplay begins.
+   * Executes 2 genuine renderer.render() passes behind the loading overlay so all
+   * Architecture B MRT, occluder, monochrome override, and VFX shaders compile before frame 1.
    */
-  public preWarm(scene: THREE.Scene, camera: THREE.PerspectiveCamera): void {
-    for (let pass = 0; pass < 2; pass++) {
-      this.render(scene, camera);
-    }
+  public preWarm(params: HybridRenderFrameParams): void {
+    this.render({
+      ...params,
+      impactFramePhase: 'MONOCHROME_FRAME_1_2',
+      speedLineIntensity: 0.5,
+    });
+    this.render({
+      ...params,
+      impactFramePhase: 'NONE',
+      speedLineIntensity: 0,
+    });
   }
 
-  public render(scene: THREE.Scene, camera: THREE.PerspectiveCamera): void {
+  public render(params: HybridRenderFrameParams): void {
+    const {
+      arenaScene,
+      occluderScene,
+      fighterScene,
+      camera,
+      impactFramePhase = 'NONE',
+      speedLineIntensity = 0,
+      vfxNoiseTexture = null,
+      elapsedTimeSec = 0,
+    } = params;
+
     const nearUniform = this.resolveMaterial.uniforms['uCameraNear'];
     const farUniform = this.resolveMaterial.uniforms['uCameraFar'];
-    if (nearUniform) {
-      nearUniform.value = camera.near;
-    }
-    if (farUniform) {
-      farUniform.value = camera.far;
-    }
+    if (nearUniform) nearUniform.value = camera.near;
+    if (farUniform) farUniform.value = camera.far;
 
-    // Pass 1: Low-res Architecture B WebGL2 MRT render (gColor + gMeta + DepthTexture)
-    this.renderer.setRenderTarget(this.mrtTarget);
+    // Pass 1: Clean 720p stylized cel-shaded 3D arena
+    this.renderer.setRenderTarget(this.arenaTarget);
+    this.renderer.setClearColor(this.backgroundColor, 1);
     this.renderer.clear(true, true, false);
-    this.renderer.render(scene, camera);
+    this.renderer.render(arenaScene, camera);
 
-    // Pass 2: 5-tap texelFetch outline resolve & upscale to default backbuffer
+    // Pass 2: Low-Res Occluder Depth Pre-Pass (depth-only, colorWrite: false)
+    this.renderer.setRenderTarget(this.mrtTarget);
+    this.renderer.setClearColor(0x000000, 0);
+    this.renderer.clear(true, true, false);
+    const prevOccOverride = occluderScene.overrideMaterial;
+    occluderScene.overrideMaterial = this.occluderDepthMaterial;
+    this.renderer.render(occluderScene, camera);
+    occluderScene.overrideMaterial = prevOccOverride;
+
+    // Pass 3: Low-Res Fighters & Combat VFX Single-Pass WebGL2 MRT
+    const prevFighterOverride = fighterScene.overrideMaterial;
+    if (impactFramePhase === 'MONOCHROME_FRAME_1_2') {
+      fighterScene.overrideMaterial = this.monochromeOverrideMaterial;
+    }
+    this.renderer.render(fighterScene, camera);
+    fighterScene.overrideMaterial = prevFighterOverride;
+
+    // Pass 4a: Low-Res 5-tap texelFetch 1px ink outline resolve
+    this.renderer.setRenderTarget(this.resolvedLowResTarget);
+    this.renderer.setClearColor(0x000000, 0);
+    this.renderer.clear(true, false, false);
+    this.renderer.render(this.resolveScene, this.fullscreenCamera);
+
+    // Pass 4b: 1-tap fwidth() Sharp-Bilinear composite onto depth:false backbuffer
+    const speedUniform = this.compositeMaterial.uniforms['uSpeedLineIntensity'];
+    const timeUniform = this.compositeMaterial.uniforms['uTime'];
+    const impactUniform = this.compositeMaterial.uniforms['uImpactPhase'];
+    const noiseUniform = this.compositeMaterial.uniforms['uVfxNoiseTex'];
+    const hasNoiseUniform = this.compositeMaterial.uniforms['uHasVfxNoise'];
+
+    if (speedUniform) speedUniform.value = speedLineIntensity;
+    if (timeUniform) timeUniform.value = elapsedTimeSec;
+    if (impactUniform) {
+      impactUniform.value =
+        impactFramePhase === 'INVERT_FRAME_0'
+          ? 1
+          : impactFramePhase === 'MONOCHROME_FRAME_1_2'
+            ? 2
+            : 0;
+    }
+    if (noiseUniform) noiseUniform.value = vfxNoiseTexture;
+    if (hasNoiseUniform) hasNoiseUniform.value = vfxNoiseTexture ? 1 : 0;
+
     this.renderer.setRenderTarget(null);
     this.renderer.clear(true, false, false);
-    this.renderer.render(this.resolveScene, this.resolveCamera);
+    this.renderer.render(this.compositeScene, this.fullscreenCamera);
   }
 
   public updateAdaptiveDpr(frameTimeMs: number, dtSec: number): void {
@@ -312,15 +548,22 @@ export class HybridCelRenderer {
       currentDpr: this.computeEffectiveDpr(),
       targetLowResWidth: this.mrtTarget.width,
       targetLowResHeight: this.mrtTarget.height,
+      arenaWidth: this.arenaTarget.width,
+      arenaHeight: this.arenaTarget.height,
       isMobileTier: this.isMobileTier,
     };
   }
 
   public dispose(): void {
+    this.arenaTarget.dispose();
     this.mrtTarget.depthTexture?.dispose();
     this.mrtTarget.dispose();
-    this.resolveMesh.geometry.dispose();
+    this.resolvedLowResTarget.dispose();
+    this.occluderDepthMaterial.dispose();
+    this.monochromeOverrideMaterial.dispose();
+    this.fullscreenTriGeom.dispose();
     this.resolveMaterial.dispose();
+    this.compositeMaterial.dispose();
     this.renderer.dispose();
   }
 

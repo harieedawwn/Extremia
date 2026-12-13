@@ -125,3 +125,6 @@ export function geodesicSlerpExtrapolate(
   );
   return out.normalize();
 }
+
+export { geodesicSlerpExtrapolate as slerpExtrapolate };
+

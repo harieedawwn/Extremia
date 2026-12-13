@@ -18,7 +18,8 @@ export class CombatAudioEngine {
   private unlocked = false;
 
   public attachUnlockListener(): void {
-    window.addEventListener('pointerdown', this.handleFirstPointerDown, { once: true });
+    window.addEventListener('pointerdown', this.handleFirstUserGesture, { once: true });
+    window.addEventListener('keydown', this.handleFirstUserGesture, { once: true });
   }
 
   public isUnlocked(): boolean {
@@ -29,6 +30,35 @@ export class CombatAudioEngine {
   public computeJitteredRate(options: SfxLayerOptions = {}): number {
     const jitter = Math.min(Math.max(options.pitchJitter ?? 0.075, 0.05), 0.1);
     return 1 + (Math.random() * 2 - 1) * jitter;
+  }
+
+  /** Synthesizes a punchy zero-asset Web Audio combat SFX routed through DynamicsCompressorNode. */
+  public playCombatTone(
+    freqHz: number,
+    durationSec = 0.08,
+    waveform: OscillatorType = 'triangle',
+    gainPeak = 0.22,
+  ): void {
+    if (!this.context || !this.sfxBus || !this.unlocked) {
+      return;
+    }
+    const now = this.context.currentTime;
+    const osc = this.context.createOscillator();
+    const env = this.context.createGain();
+    const jitteredFreq = freqHz * this.computeJitteredRate();
+
+    osc.type = waveform;
+    osc.frequency.setValueAtTime(jitteredFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(35, jitteredFreq * 0.42), now + durationSec);
+
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.linearRampToValueAtTime(gainPeak, now + 0.008);
+    env.gain.exponentialRampToValueAtTime(0.0001, now + durationSec);
+
+    osc.connect(env);
+    env.connect(this.sfxBus);
+    osc.start(now);
+    osc.stop(now + durationSec + 0.01);
   }
 
   /** Briefly ducks BGM during Awakening or Black Flash impacts. */
@@ -43,7 +73,8 @@ export class CombatAudioEngine {
   }
 
   public dispose(): void {
-    window.removeEventListener('pointerdown', this.handleFirstPointerDown);
+    window.removeEventListener('pointerdown', this.handleFirstUserGesture);
+    window.removeEventListener('keydown', this.handleFirstUserGesture);
     if (this.context) {
       void this.context.close();
       this.context = null;
@@ -54,7 +85,7 @@ export class CombatAudioEngine {
     }
   }
 
-  private readonly handleFirstPointerDown = (): void => {
+  private readonly handleFirstUserGesture = (): void => {
     if (!this.context) {
       const AudioCtx = window.AudioContext;
       if (!AudioCtx) {

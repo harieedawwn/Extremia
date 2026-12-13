@@ -2,6 +2,17 @@ export { EvasiveController } from './evasive.ts';
 export { HitboxSystem } from './hitbox-system.ts';
 export { HitstopController, type HitstopStepResult, type VibrationAxis } from './hitstop.ts';
 export {
+  OrbitCameraController,
+  type OrbitCameraConfig,
+  type OrbitCameraUpdateParams,
+} from './orbit-camera.ts';
+export {
+  SandboxCombatController,
+  type DamageEvent,
+  type SandboxCombatConfig,
+  type SandboxHudState,
+} from './sandbox-combat.ts';
+export {
   TeleportSafetyResolver,
   type TeleportArrivalResult,
   type TeleportSafetyParams,

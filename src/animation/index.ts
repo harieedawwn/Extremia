@@ -3,11 +3,14 @@ export {
   evaluateCubicBezier,
   evaluateEasing,
   geodesicSlerpExtrapolate,
+  slerpExtrapolate,
 } from './bezier-slerp.ts';
 export {
   CombatPoseEvaluator,
+  Motor6DCombatEvaluator,
   compileCombatClip,
   computeVolumePreservingStretch,
+  mirrorCombatClip,
   type AnimDebugHandle,
   type BonePoseSample,
   type InterruptBlendConfig,
@@ -37,4 +40,27 @@ export {
   type RigBoneName,
   type Vec3Tuple,
 } from './motor6d-combat-schema.ts';
-export { COMBAT_ANIMATION_CLIPS } from './clips/index.ts';
+export {
+  DEFORM_TO_JOINT_PARENT,
+  FOOT_SOLE_OFFSET_Y,
+  HAND_FIST_OFFSET_Y,
+  JOINT_REST_LAYOUT,
+  JOINT_TO_DEFORM_LEAF,
+  buildCanonicalBoneHierarchy,
+  type BuiltSkeletonHierarchy,
+  type JointRestSpec,
+} from './rig-rest-layout.ts';
+export {
+  TURN_BANK_GAIN,
+  TURN_BANK_MAX_RAD,
+  TURN_BANK_WEIGHTS,
+  TurnBankingController,
+} from './turn-banking.ts';
+export {
+  ANIME_SPRINT_CLIP,
+  COMBAT_ANIMATION_CLIPS,
+  FLASH_STEP_DASH_CLIP,
+  IDLE_CLIP,
+  M1_1_JAB_CLIP,
+  M1_2_CROSS_CLIP,
+} from './clips/index.ts';

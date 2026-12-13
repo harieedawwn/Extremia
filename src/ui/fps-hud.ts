@@ -17,7 +17,7 @@ export class FpsHud {
 
     const title = document.createElement('div');
     title.className = 'fps-hud-title';
-    title.textContent = 'EXTREMIA // M0 BOOT';
+    title.textContent = 'EXTREMIA // M2 SANDBOX';
 
     const metricsRow = document.createElement('div');
     metricsRow.className = 'fps-hud-row';
@@ -38,7 +38,7 @@ export class FpsHud {
 
     this.pipelineValueEl = document.createElement('div');
     this.pipelineValueEl.className = 'fps-hud-sub';
-    this.pipelineValueEl.textContent = 'ARCH B MRT // 360P CEL + 1PX INK';
+    this.pipelineValueEl.textContent = 'ARCH B // 720P ARENA + 360P MRT';
 
     this.root.append(title, metricsRow, this.pipelineValueEl);
     container.appendChild(this.root);
@@ -48,7 +48,7 @@ export class FpsHud {
     this.fpsValueEl.textContent = `${Math.round(metrics.fps)} FPS`;
     this.frameMsValueEl.textContent = `${metrics.frameTimeMs.toFixed(1)} MS`;
     this.pipelineValueEl.textContent =
-      `MRT ${renderStatus.targetLowResWidth}x${renderStatus.targetLowResHeight} // DPR ${renderStatus.currentDpr.toFixed(2)}`;
+      `ARENA ${renderStatus.arenaWidth}x${renderStatus.arenaHeight} // MRT ${renderStatus.targetLowResWidth}x${renderStatus.targetLowResHeight} // DPR ${renderStatus.currentDpr.toFixed(2)}`;
   }
 
   public dispose(): void {

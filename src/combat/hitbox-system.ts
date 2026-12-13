@@ -11,6 +11,13 @@ export class HitboxSystem {
     this.activeHitboxes.set(hitbox.id, hitbox);
   }
 
+  public updateHitboxCenter(id: string, center: { x: number; y: number; z: number }): void {
+    const hitbox = this.activeHitboxes.get(id);
+    if (hitbox) {
+      hitbox.volume.center.set(center.x, center.y, center.z);
+    }
+  }
+
   public removeHitbox(id: string): void {
     this.activeHitboxes.delete(id);
   }

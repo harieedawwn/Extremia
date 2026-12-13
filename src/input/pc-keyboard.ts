@@ -82,7 +82,26 @@ export class PcKeyboardController {
     };
   }
 
+  public getCameraOrbitDelta(): { x: number; y: number } {
+    const x =
+      (this.pressedKeys.has('ArrowRight') ? 1 : 0) -
+      (this.pressedKeys.has('ArrowLeft') ? 1 : 0);
+    const y =
+      (this.pressedKeys.has('ArrowUp') ? 1 : 0) -
+      (this.pressedKeys.has('ArrowDown') ? 1 : 0);
+    return { x, y };
+  }
+
   private readonly handleKeyDown = (event: KeyboardEvent): void => {
+    if (
+      event.code === 'Space' ||
+      event.code === 'ArrowUp' ||
+      event.code === 'ArrowDown' ||
+      event.code === 'ArrowLeft' ||
+      event.code === 'ArrowRight'
+    ) {
+      event.preventDefault();
+    }
     if (event.repeat) {
       return;
     }

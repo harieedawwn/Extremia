@@ -1,6 +1,19 @@
-export { createCelMrtMaterial, type CelMaterialOptions } from './cel-material.ts';
+export {
+  createArenaCelMaterial,
+  createArenaFloorMaterial,
+  createCelMrtMaterial,
+  createInstancedGrassMaterial,
+  createMonochromeMrtOverrideMaterial,
+  createOccluderDepthMaterial,
+  createSkyDomeMaterial,
+  type ArenaCelMaterialOptions,
+  type ArenaFloorMaterialOptions,
+  type CelMaterialOptions,
+  type SkyDomeMaterialOptions,
+} from './cel-material.ts';
 export {
   HybridCelRenderer,
   type AdaptiveDprStatus,
   type HybridCelRendererConfig,
+  type HybridRenderFrameParams,
 } from './hybrid-cel-renderer.ts';

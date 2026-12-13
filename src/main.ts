@@ -1,59 +1,58 @@
 import * as THREE from 'three';
-import { COMBAT_ANIMATION_CLIPS, CombatPoseEvaluator } from './animation/index.ts';
+import { createPlayableArena, type PlayableArenaInstance } from './arenas/index.ts';
 import { CombatAudioEngine } from './audio/index.ts';
-import { FixedLoop, GameStateManager } from './core/index.ts';
+import { OrbitCameraController, SandboxCombatController } from './combat/index.ts';
+import {
+  FixedLoop,
+  GameStateManager,
+  type ArenaId,
+  type FighterId,
+} from './core/index.ts';
+import {
+  FighterFactory,
+  preloadAllFighterHairs,
+  type FighterInstance,
+  type SandboxFighterId,
+} from './fighters/index.ts';
 import { PcKeyboardController } from './input/index.ts';
-import { HybridCelRenderer, createCelMrtMaterial } from './render/index.ts';
-import { FpsHud, initPwaUpdatePrompt, installPreloadErrorGuard } from './ui/index.ts';
+import { HybridCelRenderer } from './render/index.ts';
+import {
+  CombatHud,
+  FpsHud,
+  LoadingOverlay,
+  SandboxSwitcher,
+  initPwaUpdatePrompt,
+  installPreloadErrorGuard,
+} from './ui/index.ts';
 import './ui/styles.css';
-import { createProceduralVfxDataTexture } from './vfx/index.ts';
+import {
+  CombatJuiceController,
+  HitVfxPool,
+  createProceduralVfxDataTexture,
+} from './vfx/index.ts';
 
-function buildBootTestCube(): THREE.Group {
-  const group = new THREE.Group();
-  group.name = 'BootCelTestCube';
-
-  // Rule 01: Use toNonIndexed() + computeVertexNormals() (never dFdx/dFdy) for crisp flat cel shading
-  const bodyGeom = new THREE.BoxGeometry(1.4, 1.4, 1.4).toNonIndexed();
-  bodyGeom.computeVertexNormals();
-  const bodyMat = createCelMrtMaterial({
-    baseColor: 0xd4d9e2,
-    shadowColor: 0x7c8596,
-    highlightColor: 0xf4f7fb,
-    objectId: 1,
-  });
-  const bodyMesh = new THREE.Mesh(bodyGeom, bodyMat);
-  group.add(bodyMesh);
-
-  // Detached single colored accent band showcasing Architecture B objectId outline separation
-  const accentGeom = new THREE.BoxGeometry(1.56, 0.24, 1.56).toNonIndexed();
-  accentGeom.computeVertexNormals();
-  const accentMat = createCelMrtMaterial({
-    baseColor: 0xff6b3d,
-    shadowColor: 0xb53c1b,
-    highlightColor: 0xff9d7a,
-    objectId: 2,
-  });
-  const accentMesh = new THREE.Mesh(accentGeom, accentMat);
-  accentMesh.position.y = 0.08;
-  group.add(accentMesh);
-
-  // Detached floating crown block matching Extremia's subtle-gap low-poly aesthetic
-  const capGeom = new THREE.BoxGeometry(0.62, 0.26, 0.62).toNonIndexed();
-  capGeom.computeVertexNormals();
-  const capMat = createCelMrtMaterial({
-    baseColor: 0xcbd1dc,
-    shadowColor: 0x747d8e,
-    highlightColor: 0xf0f4fa,
-    objectId: 3,
-  });
-  const capMesh = new THREE.Mesh(capGeom, capMat);
-  capMesh.position.y = 0.94;
-  group.add(capMesh);
-
-  return group;
+function parseFighterId(raw: string | null, fallback: FighterId): FighterId {
+  if (raw === 'kai' || raw === 'sora' || raw === 'vex') {
+    return raw;
+  }
+  return fallback;
 }
 
-function bootstrap(): void {
+function parseSandboxP2Id(raw: string | null, fallback: SandboxFighterId): SandboxFighterId {
+  if (raw === 'dummy' || raw === 'kai' || raw === 'sora' || raw === 'vex') {
+    return raw;
+  }
+  return fallback;
+}
+
+function parseArenaId(raw: string | null, fallback: ArenaId): ArenaId {
+  if (raw === 'city' || raw === 'plains') {
+    return raw;
+  }
+  return fallback;
+}
+
+async function bootstrap(): Promise<void> {
   // 1. Install stale-chunk reload guard before anything else
   installPreloadErrorGuard();
 
@@ -63,10 +62,17 @@ function bootstrap(): void {
     throw new Error('Missing #game-canvas or #hud-root mount elements.');
   }
 
-  // 2. Initialize PWA Smart-Reload prompt & Capacitor OTA notifyAppReady()
+  // 2. Minimal 100% English zero-emoji loading overlay shown during boot, GLB load & Pre-Warm
+  const loadingOverlay = new LoadingOverlay(hudRoot);
   initPwaUpdatePrompt(hudRoot);
 
-  // 3. Initialize foundational subsystems
+  // Read optional initial URL params for deterministic showcase/QA
+  const params = new URLSearchParams(window.location.search);
+  let activeP1Id: FighterId = parseFighterId(params.get('p1Fighter'), 'kai');
+  let activeP2Id: SandboxFighterId = parseSandboxP2Id(params.get('p2Fighter'), 'dummy');
+  let activeArenaId: ArenaId = parseArenaId(params.get('arena'), 'city');
+
+  // 3. Initialize core managers, audio, input, and procedural 256x256 VFX DataTexture
   const stateManager = new GameStateManager('BOOT');
   const audioEngine = new CombatAudioEngine();
   audioEngine.attachUnlockListener();
@@ -74,35 +80,71 @@ function bootstrap(): void {
   const keyboard = new PcKeyboardController();
   keyboard.attach();
 
-  const poseEvaluator = new CombatPoseEvaluator();
-  for (const clip of COMBAT_ANIMATION_CLIPS) {
-    poseEvaluator.registerClip(clip);
-  }
-
-  // Expose deterministic Playwright frame-seek debug hook (Rule 02)
-  window.__animDebug = {
-    seekFrame: (clipId: string, frame: number) => poseEvaluator.seekFrame(clipId, frame),
-    listClipIds: () => poseEvaluator.listClipIds(),
-  };
-
-  // Generate 256x256 procedural VFX DataTexture at boot (0 external textures)
+  loadingOverlay.setStatus('BAKING PROCEDURAL VFX...');
   const proceduralVfxTex = createProceduralVfxDataTexture();
 
-  // 4. Initialize Hybrid Architecture B MRT Cel Renderer
+  // 4. Preload normalized GLB hair assets in parallel (cached for instant live swaps)
+  loadingOverlay.setStatus('LOADING FIGHTER HAIRS...');
+  await preloadAllFighterHairs();
+
+  // 5. Initialize Hybrid Resolution Architecture B Renderer
+  loadingOverlay.setStatus('BUILDING ARENA & FIGHTERS...');
+  let arena: PlayableArenaInstance = createPlayableArena(activeArenaId);
+
   const celRenderer = new HybridCelRenderer({
     canvas,
     lowResHeight: 360,
-    outlineColor: 0x090a0e,
-    backgroundColor: 0x0f1117,
+    arenaMaxHeight: 720,
+    outlineColor: 0x0b0d14,
+    backgroundColor: arena.backgroundColor,
   });
 
-  const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(45, window.innerWidth / Math.max(window.innerHeight, 1), 0.1, 60);
-  camera.position.set(0, 1.35, 4.4);
-  camera.lookAt(0, 0.12, 0);
+  const camera = new THREE.PerspectiveCamera(
+    50,
+    window.innerWidth / Math.max(window.innerHeight, 1),
+    0.1,
+    140,
+  );
 
-  const testCube = buildBootTestCube();
-  scene.add(testCube);
+  const fighterScene = new THREE.Scene();
+  const fighterFactory = new FighterFactory();
+
+  let p1Fighter: FighterInstance = await fighterFactory.spawn({
+    slotId: 'p1',
+    fighterId: activeP1Id,
+    objectIdBase: 10,
+  });
+  let p2Fighter: FighterInstance = await fighterFactory.spawn({
+    slotId: 'p2',
+    fighterId: activeP2Id,
+    objectIdBase: 40,
+  });
+  fighterScene.add(p1Fighter.root, p2Fighter.root);
+
+  const vfxPool = new HitVfxPool(fighterScene, proceduralVfxTex, 10);
+  const juice = new CombatJuiceController();
+  const cameraController = new OrbitCameraController({
+    camera,
+    domElement: canvas,
+    baseFovDeg: 50,
+    distance: 5.2,
+  });
+  cameraController.attach();
+
+  const combatHud = new CombatHud(hudRoot);
+  const fpsHud = new FpsHud(hudRoot);
+
+  const sandbox = new SandboxCombatController({
+    p1: p1Fighter,
+    p2: p2Fighter,
+    arena,
+    keyboard,
+    cameraController,
+    juice,
+    vfxPool,
+    audio: audioEngine,
+    onDamage: (ev) => combatHud.spawnDamageNumber(ev),
+  });
 
   const handleResize = (): void => {
     const w = window.innerWidth;
@@ -114,49 +156,241 @@ function bootstrap(): void {
   handleResize();
   window.addEventListener('resize', handleResize);
 
-  // 5. Mandatory 2 genuine renderer.render() pre-warm passes before starting loop
-  celRenderer.preWarm(scene, camera);
+  // Position camera cleanly before mandatory 2-pass startup Pre-Warm
+  const initialJuice = juice.step(0);
+  cameraController.update({
+    dt: 1 / 60,
+    playerPos: sandbox.getP1Position(),
+    targetPos: sandbox.getP2Position(),
+    lockedOn: false,
+    colliders: arena.colliders,
+    juice: initialJuice,
+  });
 
-  // 6. Start fixed 60 Hz THREE.Timer loop with alpha pose interpolation
-  const fpsHud = new FpsHud(hudRoot);
-  const prevQuat = new THREE.Quaternion();
-  const currQuat = new THREE.Quaternion();
-  const stepEuler = new THREE.Euler();
-  let simYaw = 0;
-  let simPitch = 0.28;
-  let simTime = 0;
+  // 6. Mandatory 2 genuine renderer.render() Pre-Warm passes behind loading overlay (Rule 01)
+  loadingOverlay.setStatus('PRE-WARMING SHADERS...');
+  vfxPool.setPreWarmVisible(true, new THREE.Vector3(0, 1.3, 0));
+  celRenderer.preWarm({
+    arenaScene: arena.arenaScene,
+    occluderScene: arena.occluderScene,
+    fighterScene,
+    camera,
+    vfxNoiseTexture: proceduralVfxTex,
+    elapsedTimeSec: 0,
+  });
+  vfxPool.setPreWarmVisible(false);
+
+  let elapsedSec = 0;
+  let lastJuiceState = initialJuice;
+
+  const renderSingleFrame = (): void => {
+    arena.update?.(elapsedSec);
+    celRenderer.render({
+      arenaScene: arena.arenaScene,
+      occluderScene: arena.occluderScene,
+      fighterScene,
+      camera,
+      impactFramePhase: lastJuiceState.impactFramePhase,
+      speedLineIntensity: lastJuiceState.speedLineIntensity,
+      vfxNoiseTexture: proceduralVfxTex,
+      elapsedTimeSec: elapsedSec,
+    });
+  };
+
+  // 7. Live Sandbox Switcher (P1 Fighter / P2 Fighter or Dummy / Arena without page reload)
+  let swapInFlight = false;
+  const switcher = new SandboxSwitcher(
+    hudRoot,
+    { p1: activeP1Id, p2: activeP2Id, arena: activeArenaId },
+    {
+      onSelectP1: (nextId) => {
+        if (swapInFlight || nextId === activeP1Id) return;
+        swapInFlight = true;
+        switcher.setBusy(true);
+        void fighterFactory
+          .spawn({ slotId: 'p1', fighterId: nextId, objectIdBase: 10 })
+          .then((nextP1) => {
+            fighterScene.remove(p1Fighter.root);
+            p1Fighter.dispose();
+            p1Fighter = nextP1;
+            activeP1Id = nextId;
+            fighterScene.add(p1Fighter.root);
+            sandbox.swapP1(p1Fighter);
+            switcher.setState({ p1: activeP1Id, p2: activeP2Id, arena: activeArenaId });
+            combatHud.update(sandbox.getHudState(), camera, 0);
+            renderSingleFrame();
+          })
+          .finally(() => {
+            swapInFlight = false;
+            switcher.setBusy(false);
+          });
+      },
+      onSelectP2: (nextId) => {
+        if (swapInFlight || nextId === activeP2Id) return;
+        swapInFlight = true;
+        switcher.setBusy(true);
+        void fighterFactory
+          .spawn({ slotId: 'p2', fighterId: nextId, objectIdBase: 40 })
+          .then((nextP2) => {
+            fighterScene.remove(p2Fighter.root);
+            p2Fighter.dispose();
+            p2Fighter = nextP2;
+            activeP2Id = nextId;
+            fighterScene.add(p2Fighter.root);
+            sandbox.swapP2(p2Fighter);
+            switcher.setState({ p1: activeP1Id, p2: activeP2Id, arena: activeArenaId });
+            combatHud.update(sandbox.getHudState(), camera, 0);
+            renderSingleFrame();
+          })
+          .finally(() => {
+            swapInFlight = false;
+            switcher.setBusy(false);
+          });
+      },
+      onSelectArena: (nextArenaId) => {
+        if (swapInFlight || nextArenaId === activeArenaId) return;
+        arena.dispose();
+        arena = createPlayableArena(nextArenaId);
+        activeArenaId = nextArenaId;
+        celRenderer.setBackgroundColor(arena.backgroundColor);
+        sandbox.swapArena(arena);
+        switcher.setState({ p1: activeP1Id, p2: activeP2Id, arena: activeArenaId });
+        combatHud.update(sandbox.getHudState(), camera, 0);
+        renderSingleFrame();
+      },
+    },
+  );
+
+  // 8. Expose deterministic animation debug hook (Rule 02)
+  window.__animDebug = {
+    seekFrame: (clipId: string, frame: number) => {
+      const ok = sandbox.debugSeekFrame(clipId, frame);
+      if (ok) {
+        combatHud.update(sandbox.getHudState(), camera, 0);
+        renderSingleFrame();
+      }
+      return ok;
+    },
+    resumeLive: () => {
+      sandbox.debugResumeLive();
+    },
+    listClipIds: () => sandbox.p1Evaluator.listClipIds(),
+    setCameraOrbit: (forwardYawRad: number, pitchRad: number, distance?: number) => {
+      cameraController.setOrbit(forwardYawRad, pitchRad, distance);
+      cameraController.update({
+        dt: 1 / 60,
+        playerPos: sandbox.getP1Position(),
+        targetPos: sandbox.getP2Position(),
+        lockedOn: false,
+        colliders: arena.colliders,
+        juice: lastJuiceState,
+      });
+      renderSingleFrame();
+    },
+    setP1Position: (x: number, z: number) => {
+      sandbox.getP1Position().set(x, 0, z);
+      sandbox.applyVisualTransforms(1);
+      cameraController.update({
+        dt: 1 / 60,
+        playerPos: sandbox.getP1Position(),
+        targetPos: sandbox.getP2Position(),
+        lockedOn: sandbox.isLockedOn(),
+        colliders: arena.colliders,
+        juice: lastJuiceState,
+      });
+      renderSingleFrame();
+    },
+  };
+
+  // Optional URL query debug bridge (?p1=x,z&seek=Clip:Frame&cam=yaw,pitch,dist)
+  const p1Param = params.get('p1');
+  if (p1Param) {
+    const [pxStr, pzStr] = p1Param.split(',');
+    const px = Number(pxStr);
+    const pz = Number(pzStr);
+    if (Number.isFinite(px) && Number.isFinite(pz)) {
+      window.__animDebug.setP1Position?.(px, pz);
+    }
+  }
+  const seekParam = params.get('seek');
+  if (seekParam) {
+    const [clipId, frameStr] = seekParam.split(':');
+    const frame = Number(frameStr ?? '0');
+    if (clipId && Number.isFinite(frame)) {
+      window.__animDebug.seekFrame(clipId, frame);
+    }
+  }
+  const camParam = params.get('cam');
+  if (camParam) {
+    const [yawStr, pitchStr, distStr] = camParam.split(',');
+    const yaw = Number(yawStr);
+    const pitch = Number(pitchStr);
+    const dist = distStr !== undefined ? Number(distStr) : undefined;
+    if (Number.isFinite(yaw) && Number.isFinite(pitch)) {
+      window.__animDebug.setCameraOrbit?.(
+        yaw,
+        pitch,
+        dist !== undefined && Number.isFinite(dist) ? dist : undefined,
+      );
+    }
+  }
+
+  // 9. Start fixed 60 Hz THREE.Timer simulation loop with alpha interpolation
+  let lastVfxDtScale = 1;
 
   const loop = new FixedLoop({
     onFixedUpdate(fixedDt) {
-      prevQuat.copy(currQuat);
-      simTime += fixedDt;
-      simYaw += fixedDt * 1.15;
-      simPitch = 0.28 + Math.sin(simTime * 1.4) * 0.16;
-      stepEuler.set(simPitch, simYaw, 0.12, 'YXZ');
-      currQuat.setFromEuler(stepEuler);
-      keyboard.tickBuffer();
+      const hitstopStep = sandbox.stepFixed(fixedDt);
+      lastVfxDtScale = hitstopStep.active ? 0.25 : 1;
     },
     onRender(alpha, frameDt, metrics) {
-      testCube.quaternion.slerpQuaternions(prevQuat, currQuat, alpha);
-      testCube.position.y = Math.sin(simTime * 2.2) * 0.08;
+      elapsedSec += frameDt;
+      sandbox.applyVisualTransforms(alpha);
+
+      lastJuiceState = juice.step(frameDt);
+      const orbitDelta = keyboard.getCameraOrbitDelta();
+      cameraController.update({
+        dt: frameDt,
+        playerPos: sandbox.getP1Position(),
+        targetPos: sandbox.getP2Position(),
+        lockedOn: sandbox.isLockedOn(),
+        colliders: arena.colliders,
+        juice: lastJuiceState,
+        orbitKeyDeltaX: orbitDelta.x,
+        orbitKeyDeltaY: orbitDelta.y,
+      });
+
+      vfxPool.step(frameDt * lastVfxDtScale, camera);
 
       celRenderer.updateAdaptiveDpr(metrics.frameTimeMs, frameDt);
-      celRenderer.render(scene, camera);
+      renderSingleFrame();
+
       fpsHud.update(metrics, celRenderer.getStatus());
+      combatHud.update(sandbox.getHudState(), camera, frameDt);
     },
   });
 
-  stateManager.setPhase('BOOT');
+  stateManager.setPhase('IN_MATCH');
+  loadingOverlay.hide();
   loop.start();
 
   window.addEventListener('beforeunload', () => {
     loop.dispose();
     keyboard.detach();
+    cameraController.detach();
     audioEngine.dispose();
+    vfxPool.dispose();
     proceduralVfxTex.dispose();
+    p1Fighter.dispose();
+    p2Fighter.dispose();
+    fighterFactory.dispose();
+    arena.dispose();
     celRenderer.dispose();
+    switcher.dispose();
+    combatHud.dispose();
     fpsHud.dispose();
+    loadingOverlay.dispose();
   });
 }
 
-bootstrap();
+void bootstrap();

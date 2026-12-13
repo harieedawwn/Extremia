@@ -1,15 +1,25 @@
 import * as THREE from 'three';
+import type { VibrationAxis } from '../combat/hitstop.ts';
 import { evaluateEasing, geodesicSlerpExtrapolate } from './bezier-slerp.ts';
 import {
   BONE_EULER_ORDER,
   JOINT_BONE_NAMES,
+  mirrorEulerDeg,
+  mirrorJointBoneName,
+  type BoneKeyframe,
+  type BoneTrackMap,
   type CombatAnimationClip,
+  type CombatClipEvent,
   type CompiledBoneKeyframe,
   type CompiledCombatClip,
   type JointBoneName,
+  type RigBoneName,
 } from './motor6d-combat-schema.ts';
+import { JOINT_TO_DEFORM_LEAF } from './rig-rest-layout.ts';
+import { TURN_BANK_WEIGHTS } from './turn-banking.ts';
 
 const DEG2RAD = Math.PI / 180;
+const AXIS_Z = new THREE.Vector3(0, 0, 1);
 
 export interface BonePoseSample {
   quat: THREE.Quaternion;
@@ -22,18 +32,88 @@ export type RigPoseSnapshot = Map<JointBoneName, BonePoseSample>;
 export interface InterruptBlendConfig {
   /** Blend frames: 1-2f M1/dash cancel, 0-1f hitstun/guard crush, 6-8f locomotion. */
   blendFrames: number;
+  mirrored?: boolean;
   onFlushHitboxes?: () => void;
 }
 
 export interface AnimDebugHandle {
   seekFrame: (clipId: string, frame: number) => boolean;
+  resumeLive: () => void;
   listClipIds: () => string[];
+  setCameraOrbit?: (forwardYawRad: number, pitchRad: number, distance?: number) => void;
+  setP1Position?: (x: number, z: number) => void;
 }
 
 declare global {
   interface Window {
     __animDebug?: AnimDebugHandle;
   }
+}
+
+interface BoundJointRestState {
+  jointBone: THREE.Bone;
+  deformLeaf: THREE.Bone | null;
+  localRestPos: THREE.Vector3;
+  localRestQuat: THREE.Quaternion;
+  parentWorldRestQuat: THREE.Quaternion;
+  parentWorldRestInv: THREE.Quaternion;
+}
+
+/**
+ * Exact sagittal YZ-plane mirror for a declarative CombatAnimationClip:
+ * - Swaps _L <-> _R joint bone tracks
+ * - Mirrors rotDeg: (ex, ey, ez) -> (ex, -ey, -ez)
+ * - Mirrors posOffset: (px, py, pz) -> (-px, py, pz)
+ * - Mirrors bone references inside event payloads
+ */
+export function mirrorCombatClip(clip: CombatAnimationClip, newId?: string): CombatAnimationClip {
+  const mirroredTracks: BoneTrackMap = {};
+
+  for (const boneName of JOINT_BONE_NAMES) {
+    const rawTrack = clip.tracks[boneName];
+    if (!rawTrack || rawTrack.length === 0) {
+      continue;
+    }
+
+    const targetBone = mirrorJointBoneName(boneName);
+    const nextTrack: BoneKeyframe[] = rawTrack.map((kf) => ({
+      frame: kf.frame,
+      rotDeg: kf.rotDeg ? mirrorEulerDeg(kf.rotDeg) : undefined,
+      posOffset: kf.posOffset ? [-kf.posOffset[0], kf.posOffset[1], kf.posOffset[2]] : undefined,
+      stretchY: kf.stretchY,
+      easing: kf.easing,
+    }));
+    mirroredTracks[targetBone] = nextTrack;
+  }
+
+  const mirroredEvents: CombatClipEvent[] = clip.events.map((ev) => {
+    if (!ev.payload) {
+      return { ...ev };
+    }
+    const nextPayload: Record<string, number | string | boolean> = { ...ev.payload };
+    const boneVal = nextPayload['bone'];
+    if (typeof boneVal === 'string') {
+      if (boneVal.endsWith('_L')) {
+        nextPayload['bone'] = `${boneVal.slice(0, -2)}_R`;
+      } else if (boneVal.endsWith('_R')) {
+        nextPayload['bone'] = `${boneVal.slice(0, -2)}_L`;
+      }
+    }
+    return {
+      ...ev,
+      payload: nextPayload,
+    };
+  });
+
+  return {
+    id: newId ?? `${clip.id}_Mirrored`,
+    category: clip.category,
+    fps: 60,
+    totalFrames: clip.totalFrames,
+    loop: clip.loop,
+    tracks: mirroredTracks,
+    events: mirroredEvents,
+  };
 }
 
 /**
@@ -95,32 +175,62 @@ export function compileCombatClip(clip: CombatAnimationClip): CompiledCombatClip
  * Computes volume-preserving stretch scale S = diag(1/sqrt(sy), sy, 1/sqrt(sy))
  * strictly for childless DEF_* leaf bones (0.00 deg shear).
  */
-export function computeVolumePreservingStretch(stretchY: number, out: THREE.Vector3): THREE.Vector3 {
+export function computeVolumePreservingStretch(
+  stretchY: number,
+  out: THREE.Vector3,
+): THREE.Vector3 {
   const safeSy = Math.max(0.25, Math.min(stretchY, 3.0));
   const invSqrt = 1 / Math.sqrt(safeSy);
   return out.set(invSqrt, safeSy, invSqrt);
 }
 
 /**
- * Motor6D Runtime Pose Evaluator with Snapshot-Pose Interrupt Blending
- * (never uses THREE.AnimationMixer.crossFadeTo()).
+ * Full Motor6D Runtime Pose Evaluator (Rule 02):
+ * - Rest-Space Canonical Adapter (conjugates by parentWorldRestInv so Blender EditBone roll is invisible)
+ * - Locked Euler orders (YZX spine/head, XYZ limbs)
+ * - Volume-preserving stretch strictly on childless DEF_* leaves (JNT_* forced to unit scale)
+ * - Motor6D posOffset detached reach
+ * - Exact sagittal YZ-plane mirroring
+ * - Snapshot-Pose Interrupt Blending (zero AnimationMixer.crossFadeTo)
+ * - Alpha render interpolation for 120/144 Hz screens
+ * - Second-Order Dynamics turn banking & Sakurai visual-only hitstop vibration
  */
 export class CombatPoseEvaluator {
+  private readonly rawClips = new Map<string, CombatAnimationClip>();
   private readonly clips = new Map<string, CompiledCombatClip>();
+  private readonly mirroredClips = new Map<string, CompiledCombatClip>();
+
   private activeClip: CompiledCombatClip | null = null;
+  private activeClipId: string | null = null;
   private currentFrame = 0;
+  private lastEvaluatedFrame = -1;
+  private finished = false;
+  private inCancelWindow = false;
 
   private readonly snapshotPose: RigPoseSnapshot = new Map();
+  private readonly prevPose: RigPoseSnapshot = new Map();
   private readonly currentPose: RigPoseSnapshot = new Map();
   private blendFramesTotal = 0;
   private blendFramesElapsed = 0;
 
+  private readonly boundJoints = new Map<JointBoneName, BoundJointRestState>();
+
   private readonly scratchQuat = new THREE.Quaternion();
+  private readonly scratchInterpQuat = new THREE.Quaternion();
+  private readonly scratchBankQuat = new THREE.Quaternion();
+  private readonly scratchAdaptedQuat = new THREE.Quaternion();
   private readonly scratchPos = new THREE.Vector3();
+  private readonly scratchInterpPos = new THREE.Vector3();
+  private readonly scratchScale = new THREE.Vector3();
 
   constructor() {
     for (const bone of JOINT_BONE_NAMES) {
       this.currentPose.set(bone, {
+        quat: new THREE.Quaternion(),
+        posOffset: new THREE.Vector3(),
+        stretchY: 1,
+      });
+      this.prevPose.set(bone, {
         quat: new THREE.Quaternion(),
         posOffset: new THREE.Vector3(),
         stretchY: 1,
@@ -134,11 +244,64 @@ export class CombatPoseEvaluator {
   }
 
   public registerClip(clip: CombatAnimationClip): void {
+    this.rawClips.set(clip.id, clip);
     this.clips.set(clip.id, compileCombatClip(clip));
+    this.mirroredClips.set(clip.id, compileCombatClip(mirrorCombatClip(clip)));
   }
 
   public listClipIds(): string[] {
     return Array.from(this.clips.keys());
+  }
+
+  public getActiveClipId(): string | null {
+    return this.activeClipId;
+  }
+
+  public getCurrentFrame(): number {
+    return this.lastEvaluatedFrame >= 0 ? this.lastEvaluatedFrame : this.currentFrame;
+  }
+
+  public isFinished(): boolean {
+    return this.finished;
+  }
+
+  public isInCancelWindow(): boolean {
+    return this.inCancelWindow;
+  }
+
+  /**
+   * Binds a 36-bone fighter rig and captures its rest transforms & parentWorldRestInv
+   * for the Rest-Space Canonical Adapter.
+   */
+  public bindRig(bones: ReadonlyMap<RigBoneName, THREE.Bone>): void {
+    this.boundJoints.clear();
+
+    const rootBone = bones.get('JNT_Root');
+    rootBone?.updateMatrixWorld(true);
+
+    for (const jointName of JOINT_BONE_NAMES) {
+      const jointBone = bones.get(jointName);
+      if (!jointBone) {
+        continue;
+      }
+
+      const parentWorldRestQuat = new THREE.Quaternion();
+      if (jointBone.parent) {
+        jointBone.parent.getWorldQuaternion(parentWorldRestQuat);
+      }
+
+      const deformName = JOINT_TO_DEFORM_LEAF[jointName];
+      const deformLeaf = deformName ? (bones.get(deformName) ?? null) : null;
+
+      this.boundJoints.set(jointName, {
+        jointBone,
+        deformLeaf,
+        localRestPos: jointBone.position.clone(),
+        localRestQuat: jointBone.quaternion.clone(),
+        parentWorldRestQuat,
+        parentWorldRestInv: parentWorldRestQuat.clone().invert(),
+      });
+    }
   }
 
   /**
@@ -146,7 +309,9 @@ export class CombatPoseEvaluator {
    * resets to frame 0 of the target clip, and blends cleanly over blendFrames.
    */
   public playClip(clipId: string, config: InterruptBlendConfig): boolean {
-    const nextClip = this.clips.get(clipId);
+    const nextClip = config.mirrored
+      ? this.mirroredClips.get(clipId)
+      : this.clips.get(clipId);
     if (!nextClip) {
       return false;
     }
@@ -164,48 +329,180 @@ export class CombatPoseEvaluator {
     }
 
     this.activeClip = nextClip;
+    this.activeClipId = clipId;
     this.currentFrame = 0;
+    this.lastEvaluatedFrame = -1;
+    this.finished = false;
+    this.inCancelWindow = false;
     this.blendFramesTotal = Math.max(0, config.blendFrames);
     this.blendFramesElapsed = 0;
     return true;
   }
 
-  public seekFrame(clipId: string, frame: number): boolean {
-    const clip = this.clips.get(clipId);
+  /**
+   * Deterministically seeks to an exact 60 FPS frame (zero blend, instant rig apply)
+   * for Playwright contact sheets and animation debugging.
+   */
+  public seekFrame(clipId: string, frame: number, mirrored = false): boolean {
+    const clip = mirrored ? this.mirroredClips.get(clipId) : this.clips.get(clipId);
     if (!clip) {
       return false;
     }
     this.activeClip = clip;
+    this.activeClipId = clipId;
     this.blendFramesTotal = 0;
     this.blendFramesElapsed = 0;
-    this.currentFrame = Math.min(Math.max(frame, 0), Math.max(clip.totalFrames - 1, 0));
-    this.evaluateAtFrame(this.currentFrame);
+    this.finished = false;
+    const clampedFrame = Math.min(Math.max(frame, 0), Math.max(clip.totalFrames - 1, 0));
+    this.currentFrame = clampedFrame;
+    this.lastEvaluatedFrame = clampedFrame;
+    this.evaluateAtFrame(clampedFrame);
+    this.copyCurrentToPrev();
+    this.applyToRig(1, 0, 0, 'horizontal');
     return true;
   }
 
-  public stepFixedFrame(): void {
+  /**
+   * Steps one canonical 60 Hz simulation frame and returns any CombatClipEvents firing
+   * on this exact frame.
+   */
+  public stepFixedFrame(): CombatClipEvent[] {
     if (!this.activeClip) {
-      return;
+      return [];
     }
 
-    this.evaluateAtFrame(this.currentFrame);
+    this.copyCurrentToPrev();
+    const evaluatedFrame = this.currentFrame;
+    this.lastEvaluatedFrame = evaluatedFrame;
+    this.evaluateAtFrame(evaluatedFrame);
+
+    const emittedEvents: CombatClipEvent[] = [];
+    for (const ev of this.activeClip.events) {
+      if (ev.frame === evaluatedFrame) {
+        if (ev.type === 'cancel_window') {
+          this.inCancelWindow = true;
+        }
+        emittedEvents.push(ev);
+      }
+    }
 
     if (this.blendFramesTotal > 0 && this.blendFramesElapsed < this.blendFramesTotal) {
       this.blendFramesElapsed++;
     }
 
     if (this.activeClip.totalFrames > 0) {
-      this.currentFrame++;
-      if (this.currentFrame >= this.activeClip.totalFrames) {
-        this.currentFrame = this.activeClip.loop
-          ? this.currentFrame % this.activeClip.totalFrames
-          : this.activeClip.totalFrames - 1;
+      if (evaluatedFrame + 1 >= this.activeClip.totalFrames) {
+        if (this.activeClip.loop) {
+          this.currentFrame = 0;
+          this.inCancelWindow = false;
+        } else {
+          this.currentFrame = this.activeClip.totalFrames - 1;
+          this.finished = true;
+        }
+      } else {
+        this.currentFrame = evaluatedFrame + 1;
+      }
+    }
+
+    return emittedEvents;
+  }
+
+  /**
+   * Applies interpolated pose (alpha in [0, 1]) to the bound 36-bone rig via the
+   * Rest-Space Canonical Adapter, additive turn banking, volume-preserving DEF_* stretch,
+   * and Sakurai visual-only hitstop vibration.
+   */
+  public applyToRig(
+    alpha = 1,
+    bankRollRad = 0,
+    vibrationOffset = 0,
+    vibrationAxis: VibrationAxis = 'horizontal',
+  ): void {
+    if (this.boundJoints.size === 0) {
+      return;
+    }
+
+    const clampedAlpha = Math.min(Math.max(alpha, 0), 1);
+
+    for (const boneName of JOINT_BONE_NAMES) {
+      const bound = this.boundJoints.get(boneName);
+      const prev = this.prevPose.get(boneName);
+      const curr = this.currentPose.get(boneName);
+      if (!bound || !prev || !curr) {
+        continue;
+      }
+
+      geodesicSlerpExtrapolate(prev.quat, curr.quat, clampedAlpha, this.scratchInterpQuat);
+      this.scratchInterpPos.lerpVectors(prev.posOffset, curr.posOffset, clampedAlpha);
+      const interpStretchY = THREE.MathUtils.lerp(prev.stretchY, curr.stretchY, clampedAlpha);
+
+      // Additive Second-Order Dynamics turn banking on spine & counter-roll on neck
+      if (Math.abs(bankRollRad) > 1e-4) {
+        const bankWeight =
+          boneName === 'JNT_Root'
+            ? TURN_BANK_WEIGHTS.JNT_Root
+            : boneName === 'JNT_LowerTorso'
+              ? TURN_BANK_WEIGHTS.JNT_LowerTorso
+              : boneName === 'JNT_UpperTorso'
+                ? TURN_BANK_WEIGHTS.JNT_UpperTorso
+                : boneName === 'JNT_Neck'
+                  ? TURN_BANK_WEIGHTS.JNT_Neck
+                  : 0;
+        if (bankWeight !== 0) {
+          this.scratchBankQuat.setFromAxisAngle(AXIS_Z, bankRollRad * bankWeight);
+          this.scratchInterpQuat.premultiply(this.scratchBankQuat).normalize();
+        }
+      }
+
+      // Rest-Space Canonical Adapter:
+      // q_local = parentWorldRestInv * q_canon * parentWorldRest * localRestQuat
+      this.scratchAdaptedQuat
+        .copy(bound.parentWorldRestInv)
+        .multiply(this.scratchInterpQuat)
+        .multiply(bound.parentWorldRestQuat)
+        .multiply(bound.localRestQuat)
+        .normalize();
+
+      bound.jointBone.quaternion.copy(this.scratchAdaptedQuat);
+
+      // Rotate canonical posOffset by parentWorldRestInv so EditBone roll never skews reach
+      this.scratchInterpPos.applyQuaternion(bound.parentWorldRestInv);
+      bound.jointBone.position.copy(bound.localRestPos).add(this.scratchInterpPos);
+
+      // Sakurai visual-only hitstop vibration applied strictly to JNT_Root visual offset
+      if (boneName === 'JNT_Root' && vibrationOffset !== 0) {
+        if (vibrationAxis === 'vertical') {
+          bound.jointBone.position.y += vibrationOffset;
+        } else {
+          bound.jointBone.position.x += vibrationOffset;
+        }
+      }
+
+      // Rule 03: JNT_* bones MUST remain strict unit scale (1, 1, 1) at all times
+      bound.jointBone.scale.set(1, 1, 1);
+
+      // Rule 02: Volume-preserving stretch strictly on childless DEF_* leaf bone (0 deg shear)
+      if (bound.deformLeaf) {
+        computeVolumePreservingStretch(interpStretchY, this.scratchScale);
+        bound.deformLeaf.scale.copy(this.scratchScale);
       }
     }
   }
 
   public getCurrentPose(): ReadonlyMap<JointBoneName, BonePoseSample> {
     return this.currentPose;
+  }
+
+  private copyCurrentToPrev(): void {
+    for (const bone of JOINT_BONE_NAMES) {
+      const curr = this.currentPose.get(bone);
+      const prev = this.prevPose.get(bone);
+      if (curr && prev) {
+        prev.quat.copy(curr.quat);
+        prev.posOffset.copy(curr.posOffset);
+        prev.stretchY = curr.stretchY;
+      }
+    }
   }
 
   private evaluateAtFrame(frame: number): void {
@@ -215,7 +512,7 @@ export class CombatPoseEvaluator {
 
     const blendAlpha =
       this.blendFramesTotal > 0
-        ? Math.min(this.blendFramesElapsed / this.blendFramesTotal, 1)
+        ? Math.min((this.blendFramesElapsed + 1) / (this.blendFramesTotal + 1), 1)
         : 1;
 
     for (const bone of JOINT_BONE_NAMES) {
@@ -294,3 +591,5 @@ export class CombatPoseEvaluator {
     }
   }
 }
+
+export { CombatPoseEvaluator as Motor6DCombatEvaluator };
