@@ -29,6 +29,8 @@ export interface SelectScreenState {
 
 export interface MenuScreensCallbacks {
   onPlaySound?: (kind: 'click' | 'confirm') => void;
+  onToggleFullscreen?: () => void;
+  onRequestMobileFullscreen?: () => void;
   onSelectP1: (id: FighterId) => void;
   onSelectP2: (id: SandboxFighterId) => void;
   onSelectArena: (id: ArenaId) => void;
@@ -252,6 +254,9 @@ export class MenuScreens {
     screen.className = 'ui-screen title-screen ui-screen--hidden';
     screen.dataset['screen'] = 'title';
 
+    const fsBtn = this.makeFullscreenButton('title-fs-btn');
+    screen.appendChild(fsBtn);
+
     const panel = document.createElement('div');
     panel.className = 'title-panel';
 
@@ -270,12 +275,14 @@ export class MenuScreens {
     nav.className = 'title-nav';
 
     const vsBotBtn = this.makeMenuButton('VS BOT', 'menu-btn--primary', () => {
+      this.callbacks.onRequestMobileFullscreen?.();
       this.callbacks.onPlaySound?.('confirm');
       this.showSelect('vs_bot');
     });
     vsBotBtn.dataset['menuAction'] = 'vs_bot';
 
     const trainingBtn = this.makeMenuButton('TRAINING', '', () => {
+      this.callbacks.onRequestMobileFullscreen?.();
       this.callbacks.onPlaySound?.('confirm');
       this.showSelect('training');
     });
@@ -318,12 +325,16 @@ export class MenuScreens {
     titleEl.className = 'select-title';
     titleEl.textContent = 'VS BOT // FIGHTER & ARENA SELECT';
 
+    const headerActions = document.createElement('div');
+    headerActions.className = 'select-header-actions';
+    const selectFsBtn = this.makeFullscreenButton('');
     const backBtn = this.makeSmallButton('BACK', () => {
       this.callbacks.onPlaySound?.('click');
       this.showTitle();
     });
     backBtn.dataset['selectAction'] = 'back';
-    header.append(titleEl, backBtn);
+    headerActions.append(selectFsBtn, backBtn);
+    header.append(titleEl, headerActions);
 
     // Body grid
     const grid = document.createElement('div');
@@ -487,6 +498,7 @@ export class MenuScreens {
     const footer = document.createElement('div');
     footer.className = 'select-footer';
     const fightBtn = this.makeMenuButton('FIGHT', 'menu-btn--primary select-fight-btn', () => {
+      this.callbacks.onRequestMobileFullscreen?.();
       this.callbacks.onPlaySound?.('confirm');
       this.callbacks.onStartFight({ ...this.selectState });
     });
@@ -881,6 +893,26 @@ export class MenuScreens {
       e.stopPropagation();
       btn.blur();
       onClick();
+    });
+    return btn;
+  }
+
+  private makeFullscreenButton(extraClass: string): HTMLButtonElement {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = extraClass ? `ui-fs-btn ${extraClass}` : 'ui-fs-btn';
+    btn.dataset['hudAction'] = 'fullscreen';
+    btn.setAttribute('aria-label', 'Toggle Fullscreen');
+    btn.innerHTML =
+      '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">' +
+      '<path d="M3 9V3h6M21 9V3h-6M3 15v6h6M21 15v6h-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square" />' +
+      '</svg>' +
+      '<span>FS</span>';
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      btn.blur();
+      this.callbacks.onPlaySound?.('click');
+      this.callbacks.onToggleFullscreen?.();
     });
     return btn;
   }

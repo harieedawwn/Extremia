@@ -797,14 +797,18 @@ export class FighterFactory {
     let hair: MountedHairHandle | null = null;
     const defHeadBone = bones.get('DEF_Head');
     if (spec.hairUrl && spec.hairColor !== null && defHeadBone) {
-      hair = await mountHairOnHead({
-        hairUrl: spec.hairUrl,
-        defHeadBone,
-        color: spec.hairColor,
-        shadowColor: spec.hairShadowColor ?? undefined,
-        objectId: options.objectIdBase + 2,
-        offsetY: spec.hairOffsetY,
-      });
+      try {
+        hair = await mountHairOnHead({
+          hairUrl: spec.hairUrl,
+          defHeadBone,
+          color: spec.hairColor,
+          shadowColor: spec.hairShadowColor ?? undefined,
+          objectId: options.objectIdBase + 2,
+          offsetY: spec.hairOffsetY,
+        });
+      } catch (err) {
+        console.warn(`[Extremia] Hair load failed for ${spec.id}, continuing with base head:`, err);
+      }
     }
 
     const skeleton = mesh.skeleton;

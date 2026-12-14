@@ -12,12 +12,13 @@ export interface CombatHudCallbacks {
   onRematch: () => void;
   onSwitchMode: () => void;
   onPause?: () => void;
+  onToggleFullscreen?: () => void;
 }
 
 /**
  * Clean 100% English, zero-emoji Combat HUD:
  * - P1 & P2 HP, Guard, and Awakening bars (scaleX transform only, zero layout thrash)
- * - Top-center SVG Pause button + Round win pips (BO3 / BO1) & Round/KO/Match Over center banner
+ * - Top-center SVG Pause & Fullscreen buttons + Round win pips (BO3 / BO1) & Round/KO/Match Over center banner
  * - Lock-on indicator, Evasive cooldown, combo counter, optional debug clip readout, floating damage popups
  */
 export class CombatHud {
@@ -25,6 +26,7 @@ export class CombatHud {
   private readonly p1NameEl: HTMLSpanElement;
   private readonly p2NameEl: HTMLSpanElement;
   private readonly arenaPillEl: HTMLDivElement;
+  private readonly fsBtnEl: HTMLButtonElement;
   private readonly p1FillEl: HTMLDivElement;
   private readonly p2FillEl: HTMLDivElement;
   private readonly p1GuardFillEl: HTMLDivElement;
@@ -97,7 +99,7 @@ export class CombatHud {
     this.p1PipsEl.className = 'round-pips';
     p1Block.append(p1Header, p1Track, p1SubMeters, this.p1PipsEl);
 
-    // Center column: Arena/Round pill + crisp SVG Pause button
+    // Center column: Arena/Round pill + crisp SVG Pause & Fullscreen buttons
     const centerCol = document.createElement('div');
     centerCol.className = 'combat-center-col';
 
@@ -105,13 +107,16 @@ export class CombatHud {
     this.arenaPillEl.className = 'vs-pill';
     this.arenaPillEl.textContent = 'CITY';
 
+    const centerBtns = document.createElement('div');
+    centerBtns.className = 'hud-center-btns';
+
     const pauseBtn = document.createElement('button');
     pauseBtn.type = 'button';
     pauseBtn.className = 'hud-pause-btn';
     pauseBtn.setAttribute('aria-label', 'Pause Match');
     pauseBtn.dataset['hudAction'] = 'pause';
     pauseBtn.innerHTML =
-      '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">' +
+      '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">' +
       '<rect x="5" y="4" width="5" height="16" fill="currentColor" />' +
       '<rect x="14" y="4" width="5" height="16" fill="currentColor" />' +
       '</svg>';
@@ -121,7 +126,24 @@ export class CombatHud {
       callbacks?.onPause?.();
     });
 
-    centerCol.append(this.arenaPillEl, pauseBtn);
+    this.fsBtnEl = document.createElement('button');
+    this.fsBtnEl.type = 'button';
+    this.fsBtnEl.className = 'hud-pause-btn hud-fs-btn';
+    this.fsBtnEl.setAttribute('aria-label', 'Toggle Fullscreen');
+    this.fsBtnEl.dataset['hudAction'] = 'fullscreen';
+    this.fsBtnEl.innerHTML =
+      '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">' +
+      '<path d="M3 9V3h6M21 9V3h-6M3 15v6h6M21 15v6h-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square" />' +
+      '</svg>' +
+      '<span class="hud-fs-text">FS</span>';
+    this.fsBtnEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.fsBtnEl.blur();
+      callbacks?.onToggleFullscreen?.();
+    });
+
+    centerBtns.append(pauseBtn, this.fsBtnEl);
+    centerCol.append(this.arenaPillEl, centerBtns);
 
     const p2Block = document.createElement('div');
     p2Block.className = 'hp-block hp-block--p2';
@@ -246,6 +268,10 @@ export class CombatHud {
 
   public setDebugVisible(visible: boolean): void {
     this.stateReadoutEl.classList.toggle('ui-hidden', !visible);
+  }
+
+  public setFullscreenActive(active: boolean): void {
+    this.fsBtnEl.classList.toggle('hud-pause-btn--active', active);
   }
 
   public spawnDamageNumber(ev: DamageEvent): void {

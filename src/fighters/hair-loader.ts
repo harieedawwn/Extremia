@@ -54,7 +54,7 @@ export async function preloadAllFighterHairs(): Promise<void> {
       urls.push(url);
     }
   }
-  await Promise.all(urls.map((url) => loadHairAsset(url)));
+  await Promise.allSettled(urls.map((url) => loadHairAsset(url)));
 }
 
 export interface MountedHairHandle {

@@ -23,6 +23,12 @@ import {
   type SandboxFighterId,
 } from './fighters/index.ts';
 import { PcKeyboardController } from './input/index.ts';
+import {
+  attachFullscreenResizeSync,
+  isFullscreenActive,
+  requestGameFullscreen,
+  toggleGameFullscreen,
+} from './platform/fullscreen.ts';
 import { initAndroidOtaUpdater } from './platform/ota-updater.ts';
 import { HybridCelRenderer } from './render/index.ts';
 import {
@@ -33,6 +39,7 @@ import {
   MenuScreens,
   SandboxSwitcher,
   TouchControls,
+  detectCoarseTouchDevice,
   initPwaUpdatePrompt,
   installPreloadErrorGuard,
   loadSavedSettings,
@@ -154,6 +161,9 @@ async function bootstrap(): Promise<void> {
     backgroundColor: arena.backgroundColor,
   });
   celRenderer.setResolutionMode(settings.resolutionMode);
+  if (params.get('fallback') === '1') {
+    celRenderer.setForceDirectFallback(true);
+  }
 
   const camera = new THREE.PerspectiveCamera(
     50,
@@ -223,6 +233,21 @@ async function bootstrap(): Promise<void> {
     menuScreens.showTitle();
   };
 
+  const handleToggleFullscreen = (): void => {
+    void toggleGameFullscreen().then((active) => {
+      combatHud.setFullscreenActive(active);
+      handleResize();
+    });
+  };
+
+  const handleRequestMobileFullscreen = (): void => {
+    if (!detectCoarseTouchDevice() || isFullscreenActive()) return;
+    void requestGameFullscreen().then((active) => {
+      combatHud.setFullscreenActive(active);
+      handleResize();
+    });
+  };
+
   const combatHud = new CombatHud(hudRoot, {
     onRematch: () => {
       sandbox.rematch();
@@ -233,6 +258,10 @@ async function bootstrap(): Promise<void> {
     onPause: () => {
       audioEngine.playUiClick();
       enterPause();
+    },
+    onToggleFullscreen: () => {
+      audioEngine.playUiClick();
+      handleToggleFullscreen();
     },
   });
   const fpsHud = new FpsHud(hudRoot);
@@ -253,14 +282,24 @@ async function bootstrap(): Promise<void> {
   sandbox.setMode(autoStart ? activeMode : 'training');
 
   const handleResize = (): void => {
-    const w = window.innerWidth;
-    const h = Math.max(window.innerHeight, 1);
+    const w = window.visualViewport?.width ?? window.innerWidth;
+    const h = Math.max(window.visualViewport?.height ?? window.innerHeight, 1);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
     celRenderer.resize(w, h);
   };
   handleResize();
   window.addEventListener('resize', handleResize);
+  const detachFullscreenSync = attachFullscreenResizeSync((active) => {
+    combatHud.setFullscreenActive(active);
+    handleResize();
+  });
+
+  // On mobile/coarse-pointer devices, touching the gameplay canvas also enters fullscreen safely
+  const handleCanvasTouchFullscreen = (): void => {
+    handleRequestMobileFullscreen();
+  };
+  canvas.addEventListener('pointerdown', handleCanvasTouchFullscreen, { passive: true });
 
   // Position camera cleanly before mandatory 2-pass startup Pre-Warm
   const initialJuice = juice.step(0);
@@ -496,6 +535,8 @@ async function bootstrap(): Promise<void> {
         if (kind === 'confirm') audioEngine.playUiConfirm();
         else audioEngine.playUiClick();
       },
+      onToggleFullscreen: () => handleToggleFullscreen(),
+      onRequestMobileFullscreen: () => handleRequestMobileFullscreen(),
       onSelectP1: (id) => swapP1Fighter(id),
       onSelectP2: (id) => swapP2Fighter(id),
       onSelectArena: (id) => swapArena(id),
@@ -716,6 +757,8 @@ async function bootstrap(): Promise<void> {
   window.addEventListener('beforeunload', () => {
     window.removeEventListener('keydown', handleGlobalEsc);
     window.removeEventListener('resize', handleResize);
+    canvas.removeEventListener('pointerdown', handleCanvasTouchFullscreen);
+    detachFullscreenSync();
     loop.dispose();
     keyboard.detach();
     cameraController.detach();

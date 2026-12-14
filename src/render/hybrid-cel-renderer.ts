@@ -46,6 +46,8 @@ void main() {
 
 const RESOLVE_OUTLINE_FRAGMENT_SHADER = /* glsl */ `
 precision highp float;
+precision highp int;
+precision highp sampler2D;
 
 uniform sampler2D uColorTex;
 uniform sampler2D uMetaTex;
@@ -172,6 +174,8 @@ void main() {
 
 const COMPOSITE_SHARP_BILINEAR_FRAGMENT_SHADER = /* glsl */ `
 precision highp float;
+precision highp int;
+precision highp sampler2D;
 
 uniform sampler2D uArenaTex;
 uniform sampler2D uResolvedLowResTex;
@@ -181,6 +185,7 @@ uniform float uSpeedLineIntensity;
 uniform float uTime;
 uniform int uImpactPhase;
 uniform int uHasVfxNoise;
+uniform int uUseDirectFallback;
 
 in vec2 vUv;
 out vec4 fragColor;
@@ -188,25 +193,27 @@ out vec4 fragColor;
 void main() {
   vec4 arena = texture(uArenaTex, vUv);
 
-  // Exact 1-tap fwidth() Sharp-Bilinear upscale (zero half-texel shift)
-  vec2 q = vUv * uLowResSize - 0.5;
-  vec2 qi = floor(q);
-  vec2 qf = q - qi;
-  vec2 fw = max(fwidth(q), vec2(1e-4));
-  vec2 smoothF = clamp((qf - 0.5) / fw + 0.5, 0.0, 1.0);
-  vec2 sharpUv = (qi + 0.5 + smoothF) / uLowResSize;
-
-  vec4 fg = texture(uResolvedLowResTex, sharpUv);
-
   vec3 arenaRgb = arena.rgb;
-  if (uImpactPhase == 2) {
+  if (uImpactPhase == 2 && uUseDirectFallback == 0) {
     // Monochrome impact frame 1-2: push arena into high-contrast stark black/white
     float lum = dot(arenaRgb, vec3(0.299, 0.587, 0.114));
     arenaRgb = vec3(step(0.45, lum) * 0.15);
   }
 
-  // Premultiplied alpha composite: crisp low-res fighters/VFX over 720p cel arena
-  vec3 color = fg.rgb + arenaRgb * (1.0 - fg.a);
+  vec3 color = arenaRgb;
+  if (uUseDirectFallback == 0) {
+    // Exact 1-tap fwidth() Sharp-Bilinear upscale (zero half-texel shift)
+    vec2 q = vUv * uLowResSize - 0.5;
+    vec2 qi = floor(q);
+    vec2 qf = q - qi;
+    vec2 fw = max(fwidth(q), vec2(1e-4));
+    vec2 smoothF = clamp((qf - 0.5) / fw + 0.5, 0.0, 1.0);
+    vec2 sharpUv = (qi + 0.5 + smoothF) / uLowResSize;
+
+    vec4 fg = texture(uResolvedLowResTex, sharpUv);
+    // Premultiplied alpha composite: crisp low-res fighters/VFX over 720p cel arena
+    color = fg.rgb + arenaRgb * (1.0 - fg.a);
+  }
 
   // Seam-free circular-lookup anime speed-lines on dash / heavy impact
   if (uSpeedLineIntensity > 0.01 && uHasVfxNoise == 1) {
@@ -251,7 +258,7 @@ export class HybridCelRenderer {
   private readonly mrtTarget: THREE.WebGLRenderTarget;
   private readonly resolvedLowResTarget: THREE.WebGLRenderTarget;
 
-  private readonly occluderDepthMaterial: THREE.MeshBasicMaterial;
+  private readonly occluderDepthMaterial: THREE.ShaderMaterial;
   private readonly monochromeOverrideMaterial: THREE.ShaderMaterial;
 
   private readonly fullscreenCamera: THREE.OrthographicCamera;
@@ -265,6 +272,7 @@ export class HybridCelRenderer {
 
   private lowResHeight: number;
   private resolutionMode: RenderResolutionMode = 'auto';
+  private useDirectFighterFallback = false;
   private readonly arenaMaxHeight: number;
   private readonly backgroundColor: THREE.Color;
   private readonly isMobileTier: boolean;
@@ -300,6 +308,10 @@ export class HybridCelRenderer {
     });
     this.renderer.autoClear = false;
 
+    if (!this.renderer.capabilities.isWebGL2) {
+      this.useDirectFighterFallback = true;
+    }
+
     this.arenaTarget = new THREE.WebGLRenderTarget(1280, this.arenaMaxHeight, {
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
@@ -310,6 +322,7 @@ export class HybridCelRenderer {
     });
 
     const depthTexture = new THREE.DepthTexture(640, this.lowResHeight, THREE.UnsignedIntType);
+    depthTexture.format = THREE.DepthFormat;
     depthTexture.minFilter = THREE.NearestFilter;
     depthTexture.magFilter = THREE.NearestFilter;
 
@@ -390,6 +403,7 @@ export class HybridCelRenderer {
         uTime: { value: 0 },
         uImpactPhase: { value: 0 },
         uHasVfxNoise: { value: 0 },
+        uUseDirectFallback: { value: 0 },
       },
     });
 
@@ -450,9 +464,19 @@ export class HybridCelRenderer {
     return this.resolutionMode;
   }
 
+  public setForceDirectFallback(force: boolean): void {
+    this.useDirectFighterFallback = force;
+  }
+
+  public isUsingDirectFallback(): boolean {
+    return this.useDirectFighterFallback;
+  }
+
   /**
    * Executes 2 genuine renderer.render() passes behind the loading overlay so all
    * Architecture B MRT, occluder, monochrome override, and VFX shaders compile before frame 1.
+   * Also verifies MRT FBO completeness + resolved pixel output on Android WebGL2 GPUs,
+   * automatically falling back to direct fighter rendering into arenaTarget if MRT fails.
    */
   public preWarm(params: HybridRenderFrameParams): void {
     this.render({
@@ -465,6 +489,65 @@ export class HybridCelRenderer {
       impactFramePhase: 'NONE',
       speedLineIntensity: 0,
     });
+
+    if (!this.useDirectFighterFallback) {
+      const mrtHealthy = this.verifyMrtHealth();
+      if (!mrtHealthy) {
+        console.warn('[Extremia] MRT pipeline failed WebGL2 health check; enabling direct fighter fallback.');
+        this.useDirectFighterFallback = true;
+        this.render({
+          ...params,
+          impactFramePhase: 'NONE',
+          speedLineIntensity: 0,
+        });
+      }
+    }
+  }
+
+  private verifyMrtHealth(): boolean {
+    const gl = this.renderer.getContext();
+    if (!this.renderer.capabilities.isWebGL2) {
+      return false;
+    }
+
+    // 1. Check MRT FBO completeness
+    this.renderer.setRenderTarget(this.mrtTarget);
+    const mrtStatus = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+    if (mrtStatus !== gl.FRAMEBUFFER_COMPLETE) {
+      this.renderer.setRenderTarget(null);
+      return false;
+    }
+
+    // 2. Check Resolve FBO completeness and verify fighters/VFX produced non-zero alpha pixels
+    this.renderer.setRenderTarget(this.resolvedLowResTarget);
+    const resolveStatus = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+    if (resolveStatus !== gl.FRAMEBUFFER_COMPLETE) {
+      this.renderer.setRenderTarget(null);
+      return false;
+    }
+
+    const w = this.resolvedLowResTarget.width;
+    const h = this.resolvedLowResTarget.height;
+    const sampleW = Math.min(32, w);
+    const sampleH = Math.min(32, h);
+    const startX = Math.max(0, Math.floor((w - sampleW) * 0.5));
+    const startY = Math.max(0, Math.floor((h - sampleH) * 0.5));
+    const pixels = new Uint8Array(sampleW * sampleH * 4);
+    try {
+      gl.readPixels(startX, startY, sampleW, sampleH, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    } catch {
+      this.renderer.setRenderTarget(null);
+      return false;
+    }
+    this.renderer.setRenderTarget(null);
+
+    let nonZeroAlphaCount = 0;
+    for (let i = 3; i < pixels.length; i += 4) {
+      if ((pixels[i] ?? 0) > 10) {
+        nonZeroAlphaCount++;
+      }
+    }
+    return nonZeroAlphaCount > 0;
   }
 
   public render(params: HybridRenderFrameParams): void {
@@ -490,28 +573,39 @@ export class HybridCelRenderer {
     this.renderer.clear(true, true, false);
     this.renderer.render(arenaScene, camera);
 
-    // Pass 2: Low-Res Occluder Depth Pre-Pass (depth-only, colorWrite: false)
-    this.renderer.setRenderTarget(this.mrtTarget);
-    this.renderer.setClearColor(0x000000, 0);
-    this.renderer.clear(true, true, false);
-    const prevOccOverride = occluderScene.overrideMaterial;
-    occluderScene.overrideMaterial = this.occluderDepthMaterial;
-    this.renderer.render(occluderScene, camera);
-    occluderScene.overrideMaterial = prevOccOverride;
+    if (this.useDirectFighterFallback) {
+      // Fallback Path (Android GPUs where MRT + DepthTexture is unsupported/blank):
+      // Render cel-shaded fighters & VFX directly into arenaTarget using arena's existing depth buffer.
+      const prevFighterOverride = fighterScene.overrideMaterial;
+      if (impactFramePhase === 'MONOCHROME_FRAME_1_2') {
+        fighterScene.overrideMaterial = this.monochromeOverrideMaterial;
+      }
+      this.renderer.render(fighterScene, camera);
+      fighterScene.overrideMaterial = prevFighterOverride;
+    } else {
+      // Pass 2: Low-Res Occluder Depth Pre-Pass (depth-only GLSL3 MRT shader, colorWrite: false)
+      this.renderer.setRenderTarget(this.mrtTarget);
+      this.renderer.setClearColor(0x000000, 0);
+      this.renderer.clear(true, true, false);
+      const prevOccOverride = occluderScene.overrideMaterial;
+      occluderScene.overrideMaterial = this.occluderDepthMaterial;
+      this.renderer.render(occluderScene, camera);
+      occluderScene.overrideMaterial = prevOccOverride;
 
-    // Pass 3: Low-Res Fighters & Combat VFX Single-Pass WebGL2 MRT
-    const prevFighterOverride = fighterScene.overrideMaterial;
-    if (impactFramePhase === 'MONOCHROME_FRAME_1_2') {
-      fighterScene.overrideMaterial = this.monochromeOverrideMaterial;
+      // Pass 3: Low-Res Fighters & Combat VFX Single-Pass WebGL2 MRT
+      const prevFighterOverride = fighterScene.overrideMaterial;
+      if (impactFramePhase === 'MONOCHROME_FRAME_1_2') {
+        fighterScene.overrideMaterial = this.monochromeOverrideMaterial;
+      }
+      this.renderer.render(fighterScene, camera);
+      fighterScene.overrideMaterial = prevFighterOverride;
+
+      // Pass 4a: Low-Res 5-tap texelFetch 1px ink outline resolve
+      this.renderer.setRenderTarget(this.resolvedLowResTarget);
+      this.renderer.setClearColor(0x000000, 0);
+      this.renderer.clear(true, false, false);
+      this.renderer.render(this.resolveScene, this.fullscreenCamera);
     }
-    this.renderer.render(fighterScene, camera);
-    fighterScene.overrideMaterial = prevFighterOverride;
-
-    // Pass 4a: Low-Res 5-tap texelFetch 1px ink outline resolve
-    this.renderer.setRenderTarget(this.resolvedLowResTarget);
-    this.renderer.setClearColor(0x000000, 0);
-    this.renderer.clear(true, false, false);
-    this.renderer.render(this.resolveScene, this.fullscreenCamera);
 
     // Pass 4b: 1-tap fwidth() Sharp-Bilinear composite onto depth:false backbuffer
     const speedUniform = this.compositeMaterial.uniforms['uSpeedLineIntensity'];
@@ -519,6 +613,7 @@ export class HybridCelRenderer {
     const impactUniform = this.compositeMaterial.uniforms['uImpactPhase'];
     const noiseUniform = this.compositeMaterial.uniforms['uVfxNoiseTex'];
     const hasNoiseUniform = this.compositeMaterial.uniforms['uHasVfxNoise'];
+    const fallbackUniform = this.compositeMaterial.uniforms['uUseDirectFallback'];
 
     if (speedUniform) speedUniform.value = speedLineIntensity;
     if (timeUniform) timeUniform.value = elapsedTimeSec;
@@ -532,6 +627,7 @@ export class HybridCelRenderer {
     }
     if (noiseUniform) noiseUniform.value = vfxNoiseTexture;
     if (hasNoiseUniform) hasNoiseUniform.value = vfxNoiseTexture ? 1 : 0;
+    if (fallbackUniform) fallbackUniform.value = this.useDirectFighterFallback ? 1 : 0;
 
     this.renderer.setRenderTarget(null);
     this.renderer.clear(true, false, false);

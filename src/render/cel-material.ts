@@ -52,6 +52,8 @@ void main() {
 
 const CEL_MRT_FRAGMENT_SHADER = /* glsl */ `
 precision highp float;
+precision highp int;
+precision highp sampler2D;
 
 uniform vec3 uBaseColor;
 uniform vec3 uShadowColor;
@@ -519,12 +521,35 @@ export function createInstancedGrassMaterial(
   });
 }
 
+const OCCLUDER_DEPTH_VERTEX_SHADER = /* glsl */ `
+void main() {
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`;
+
+const OCCLUDER_DEPTH_FRAGMENT_SHADER = /* glsl */ `
+precision highp float;
+precision highp int;
+
+layout(location = 0) out vec4 gColor;
+layout(location = 1) out vec4 gMeta;
+
+void main() {
+  gColor = vec4(0.0);
+  gMeta = vec4(0.0);
+}
+`;
+
 /**
- * Depth-only material for the Low-Res Occluder Depth Pre-Pass (Architecture B):
- * Writes arena pillar/floor depth into mrtTarget without modifying gColor or gMeta.
+ * Depth-only GLSL3 MRT-compatible material for the Low-Res Occluder Depth Pre-Pass (Architecture B):
+ * Writes arena pillar/floor depth into mrtTarget without modifying gColor or gMeta,
+ * while matching MRT draw-buffer outputs for strict Android Adreno/Mali WebGL2 drivers.
  */
-export function createOccluderDepthMaterial(): THREE.MeshBasicMaterial {
-  return new THREE.MeshBasicMaterial({
+export function createOccluderDepthMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3,
+    vertexShader: OCCLUDER_DEPTH_VERTEX_SHADER,
+    fragmentShader: OCCLUDER_DEPTH_FRAGMENT_SHADER,
     colorWrite: false,
     depthWrite: true,
     depthTest: true,
@@ -549,6 +574,8 @@ void main() {
 
 const MONOCHROME_OVERRIDE_FRAGMENT_SHADER = /* glsl */ `
 precision highp float;
+precision highp int;
+precision highp sampler2D;
 
 uniform vec3 uLightDir;
 in vec3 vWorldNormal;
