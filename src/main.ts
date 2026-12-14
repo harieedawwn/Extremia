@@ -355,7 +355,14 @@ async function bootstrap(): Promise<void> {
   };
 
   // 7. Live Fighter / Arena Swap Helpers (zero page reload)
-  let swapInFlight = false;
+  let p1SwapInFlight = false;
+  let pendingP1Id: FighterId | null = null;
+  let p2SwapInFlight = false;
+  let pendingP2Id: SandboxFighterId | null = null;
+
+  const updateSwitcherBusy = (): void => {
+    switcher.setBusy(p1SwapInFlight || p2SwapInFlight);
+  };
 
   const syncSwitcherState = (): void => {
     const hudState = sandbox.getHudState();
@@ -370,8 +377,8 @@ async function bootstrap(): Promise<void> {
     });
     menuScreens.updateSelectState({
       mode: activeMode,
-      p1: activeP1Id,
-      p2: activeP2Id,
+      p1: pendingP1Id ?? activeP1Id,
+      p2: pendingP2Id ?? activeP2Id,
       arena: activeArenaId,
       matchFormat: activeFormat,
       botDifficulty: activeDifficulty,
@@ -379,9 +386,13 @@ async function bootstrap(): Promise<void> {
   };
 
   const swapP1Fighter = (nextId: FighterId): void => {
-    if (swapInFlight || nextId === activeP1Id) return;
-    swapInFlight = true;
-    switcher.setBusy(true);
+    if (p1SwapInFlight) {
+      pendingP1Id = nextId === activeP1Id ? null : nextId;
+      return;
+    }
+    if (nextId === activeP1Id) return;
+    p1SwapInFlight = true;
+    updateSwitcherBusy();
     void fighterFactory
       .spawn({ slotId: 'p1', fighterId: nextId, objectIdBase: 10 })
       .then((nextP1) => {
@@ -396,15 +407,24 @@ async function bootstrap(): Promise<void> {
         renderSingleFrame();
       })
       .finally(() => {
-        swapInFlight = false;
-        switcher.setBusy(false);
+        p1SwapInFlight = false;
+        updateSwitcherBusy();
+        const queued = pendingP1Id;
+        pendingP1Id = null;
+        if (queued && queued !== activeP1Id) {
+          swapP1Fighter(queued);
+        }
       });
   };
 
   const swapP2Fighter = (nextId: SandboxFighterId): void => {
-    if (swapInFlight || nextId === activeP2Id) return;
-    swapInFlight = true;
-    switcher.setBusy(true);
+    if (p2SwapInFlight) {
+      pendingP2Id = nextId === activeP2Id ? null : nextId;
+      return;
+    }
+    if (nextId === activeP2Id) return;
+    p2SwapInFlight = true;
+    updateSwitcherBusy();
     void fighterFactory
       .spawn({ slotId: 'p2', fighterId: nextId, objectIdBase: 40 })
       .then((nextP2) => {
@@ -419,13 +439,18 @@ async function bootstrap(): Promise<void> {
         renderSingleFrame();
       })
       .finally(() => {
-        swapInFlight = false;
-        switcher.setBusy(false);
+        p2SwapInFlight = false;
+        updateSwitcherBusy();
+        const queued = pendingP2Id;
+        pendingP2Id = null;
+        if (queued && queued !== activeP2Id) {
+          swapP2Fighter(queued);
+        }
       });
   };
 
   const swapArena = (nextArenaId: ArenaId): void => {
-    if (swapInFlight || nextArenaId === activeArenaId) return;
+    if (nextArenaId === activeArenaId) return;
     arena.dispose();
     arena = createPlayableArena(nextArenaId);
     activeArenaId = nextArenaId;
@@ -452,6 +477,21 @@ async function bootstrap(): Promise<void> {
     activeMode = sel.mode;
     activeDifficulty = sel.botDifficulty;
     activeFormat = sel.matchFormat;
+    const targetP2: SandboxFighterId =
+      activeMode === 'vs_bot' && sel.p2 === 'dummy'
+        ? sel.p1 === 'vex'
+          ? 'kai'
+          : 'vex'
+        : sel.p2;
+    if (sel.p1 !== activeP1Id) {
+      swapP1Fighter(sel.p1);
+    }
+    if (targetP2 !== activeP2Id) {
+      swapP2Fighter(targetP2);
+    }
+    if (sel.arena !== activeArenaId) {
+      swapArena(sel.arena);
+    }
     sandbox.setBotDifficulty(activeDifficulty);
     sandbox.setMatchFormat(activeFormat);
     sandbox.setMode(activeMode);
@@ -548,6 +588,10 @@ async function bootstrap(): Promise<void> {
       },
       onToggleFullscreen: () => handleToggleFullscreen(),
       onRequestMobileFullscreen: () => handleRequestMobileFullscreen(),
+      onSelectMode: (mode) => {
+        activeMode = mode;
+        syncSwitcherState();
+      },
       onSelectP1: (id) => swapP1Fighter(id),
       onSelectP2: (id) => swapP2Fighter(id),
       onSelectArena: (id) => swapArena(id),

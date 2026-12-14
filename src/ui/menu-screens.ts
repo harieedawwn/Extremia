@@ -32,6 +32,7 @@ export interface MenuScreensCallbacks {
   onPlaySound?: (kind: 'click' | 'confirm') => void;
   onToggleFullscreen?: () => void;
   onRequestMobileFullscreen?: () => void;
+  onSelectMode?: (mode: CombatMode) => void;
   onSelectP1: (id: FighterId) => void;
   onSelectP2: (id: SandboxFighterId) => void;
   onSelectArena: (id: ArenaId) => void;
@@ -114,6 +115,7 @@ export class MenuScreens {
   private readonly controlsEl: HTMLDivElement;
 
   private readonly selectTitleEl: HTMLDivElement;
+  private readonly p2ListEl: HTMLDivElement;
   private readonly p1Cards = new Map<FighterId, HTMLButtonElement>();
   private readonly p2Cards = new Map<SandboxFighterId, HTMLButtonElement>();
   private readonly arenaCards = new Map<ArenaId, HTMLButtonElement>();
@@ -153,6 +155,7 @@ export class MenuScreens {
     const selectBuilt = this.buildSelectScreen();
     this.selectEl = selectBuilt.el;
     this.selectTitleEl = selectBuilt.titleEl;
+    this.p2ListEl = selectBuilt.p2ListEl;
     this.formatRowEl = selectBuilt.formatRowEl;
     this.diffRowEl = selectBuilt.diffRowEl;
 
@@ -189,12 +192,14 @@ export class MenuScreens {
 
   public showSelect(mode: CombatMode): void {
     this.selectState.mode = mode;
+    this.callbacks.onSelectMode?.(mode);
     if (mode === 'vs_bot' && this.selectState.p2 === 'dummy') {
       const nextOpponent: FighterId = this.selectState.p1 === 'vex' ? 'kai' : 'vex';
       this.selectState.p2 = nextOpponent;
       this.callbacks.onSelectP2(nextOpponent);
-    } else if (mode === 'training') {
-      // Allow keeping current opponent or dummy
+    } else if (mode === 'training' && this.selectState.p2 !== 'dummy') {
+      this.selectState.p2 = 'dummy';
+      this.callbacks.onSelectP2('dummy');
     }
     this.syncSelectUi();
     this.hideAll();
@@ -310,6 +315,7 @@ export class MenuScreens {
   private buildSelectScreen(): {
     el: HTMLDivElement;
     titleEl: HTMLDivElement;
+    p2ListEl: HTMLDivElement;
     formatRowEl: HTMLDivElement;
     diffRowEl: HTMLDivElement;
   } {
@@ -511,7 +517,7 @@ export class MenuScreens {
     card.append(header, grid, bottomRow, footer);
     screen.appendChild(card);
 
-    return { el: screen, titleEl, formatRowEl, diffRowEl };
+    return { el: screen, titleEl, p2ListEl: p2List, formatRowEl, diffRowEl };
   }
 
   private buildPauseMenu(): HTMLDivElement {
@@ -857,6 +863,11 @@ export class MenuScreens {
     }
 
     const isVsBot = this.selectState.mode === 'vs_bot';
+    const dummyCard = this.p2Cards.get('dummy');
+    if (dummyCard) {
+      dummyCard.classList.toggle('ui-hidden', isVsBot);
+    }
+    this.p2ListEl.classList.toggle('fighter-card-grid--four', !isVsBot);
     this.formatRowEl.classList.toggle('select-option-group--hidden', !isVsBot);
     this.diffRowEl.classList.toggle('select-option-group--hidden', !isVsBot);
   }

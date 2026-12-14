@@ -391,7 +391,7 @@ export class SandboxCombatController {
   }
 
   public setMode(nextMode: CombatMode): void {
-    if (nextMode === 'training' && this.mode !== 'training') {
+    if (nextMode === 'training') {
       // Entering Training always starts with a passive STAND dummy.
       this.training = { ...this.training, dummyMode: 'stand' };
     }
