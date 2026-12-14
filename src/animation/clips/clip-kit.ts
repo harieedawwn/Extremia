@@ -46,6 +46,12 @@ export interface PoseKey {
   plant?: boolean;
   /** Extra Root Y lift (m) applied after planting, for hops and airborne keys. */
   lift?: number;
+  /**
+   * Arm aim: solves JNT_UpperArm_* so the hand points at a character-space target
+   * [x (left), y (up), z (forward)] in meters from the floor origin, keeping the authored
+   * elbow bend. Used for full arm-span strikes, wide wind-ups and counterbalance arms.
+   */
+  aim?: Partial<Record<'L' | 'R', Vec3Tuple>>;
 }
 
 export interface PoseClipDef {
@@ -182,6 +188,32 @@ function solveGaze(pose: ResolvedPose, gaze: readonly [number, number]): void {
   if (head) head.r = degFromQuat('JNT_Head', headQ);
 }
 
+const vB = new THREE.Vector3();
+const vC = new THREE.Vector3();
+const qD = new THREE.Quaternion();
+
+/** Rotates JNT_UpperArm_<side> (twist-free) so the hand points at the character-space target. */
+function solveArmAim(pose: ResolvedPose, side: 'L' | 'R', target: Vec3Tuple): void {
+  const upperName: JointBoneName = side === 'L' ? 'JNT_UpperArm_L' : 'JNT_UpperArm_R';
+  const handName: JointBoneName = side === 'L' ? 'JNT_Hand_L' : 'JNT_Hand_R';
+  const spec = pose.get(upperName);
+  if (!spec) return;
+  spec.r = [0, 0, 0];
+  applyToFkRig(pose);
+  const upper = fkRig.boneMap.get(upperName);
+  const hand = fkRig.boneMap.get(handName);
+  if (!upper || !hand) return;
+  upper.getWorldPosition(vA);
+  hand.getWorldPosition(vB);
+  upper.getWorldQuaternion(qA);
+  const invWorld = qD.copy(qA).invert();
+  // Current (identity-local) hand direction and desired direction, both in upper-arm local space
+  vB.sub(vA).applyQuaternion(invWorld).normalize();
+  vC.set(target[0], target[1], target[2]).sub(vA).applyQuaternion(invWorld).normalize();
+  qB.setFromUnitVectors(vB, vC);
+  spec.r = degFromQuat(upperName, qB);
+}
+
 /** Sets an unspecified foot flat to the floor, aligned with the shin's heading. */
 function flattenFoot(pose: ResolvedPose, side: 'L' | 'R'): void {
   applyToFkRig(pose);
@@ -307,12 +339,19 @@ export function poseClip(def: PoseClipDef): CombatAnimationClip {
       if (root) root.p[1] = round3(root.p[1] + key.lift);
     }
 
+    if (key.aim) {
+      if (key.aim.L) solveArmAim(pose, 'L', key.aim.L);
+      if (key.aim.R) solveArmAim(pose, 'R', key.aim.R);
+    }
+
     resolvedKeys.push({ key, pose });
   }
 
   const usedBones = new Set<JointBoneName>(['JNT_Root', 'JNT_Neck', 'JNT_Head']);
   for (const { key } of resolvedKeys) {
     for (const bone of Object.keys(key.pose) as JointBoneName[]) usedBones.add(bone);
+    if (key.aim?.L) usedBones.add('JNT_UpperArm_L');
+    if (key.aim?.R) usedBones.add('JNT_UpperArm_R');
   }
   usedBones.add('JNT_Foot_L');
   usedBones.add('JNT_Foot_R');

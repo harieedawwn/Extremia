@@ -42,7 +42,8 @@ export default defineConfig({
       injectRegister: false,
       workbox: {
         cleanupOutdatedCaches: true,
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,wasm,glb}'],
+        // Cinematic SFX packs (public/audio/sfx) are precached for offline play
+        globPatterns: ['**/*.{js,css,html,ico,png,svg,wasm,glb,ogg}'],
       },
       manifest: {
         name: 'Extremia',

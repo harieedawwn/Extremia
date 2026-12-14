@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { DamageEvent, SandboxHudState } from '../combat/sandbox-combat.ts';
+import type { TrainingDummyMode } from '../combat/bot-ai.ts';
 
 interface FloatingDamageEntry {
   el: HTMLDivElement;
@@ -13,6 +14,8 @@ export interface CombatHudCallbacks {
   onSwitchMode: () => void;
   onPause?: () => void;
   onToggleFullscreen?: () => void;
+  /** Training Mode quick toggles. */
+  onSetDummyMode?: (mode: TrainingDummyMode) => void;
 }
 
 /**
@@ -48,6 +51,9 @@ export class CombatHud {
   private readonly bannerActionsEl: HTMLDivElement;
   private readonly switchModeBtn: HTMLButtonElement;
   private readonly damageLayerEl: HTMLDivElement;
+  private readonly trainingStripEl: HTMLDivElement;
+  private readonly dummyBtns = new Map<TrainingDummyMode, HTMLButtonElement>();
+  private lastTrainingKey = '';
 
   private lastMovesKey = '';
   private lastPipsKey = '';
@@ -144,6 +150,39 @@ export class CombatHud {
 
     centerBtns.append(pauseBtn, this.fsBtnEl);
     centerCol.append(this.arenaPillEl, centerBtns);
+
+    // Training Mode quick toggle: Dummy stance
+    this.trainingStripEl = document.createElement('div');
+    this.trainingStripEl.className = 'training-strip';
+    const makeGroup = (label: string): HTMLDivElement => {
+      const g = document.createElement('div');
+      g.className = 'training-group';
+      const l = document.createElement('span');
+      l.className = 'training-label';
+      l.textContent = label;
+      g.appendChild(l);
+      return g;
+    };
+    const makeToggle = (text: string, onClick: () => void): HTMLButtonElement => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'training-pill';
+      b.textContent = text;
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        b.blur();
+        onClick();
+      });
+      return b;
+    };
+    const dummyGroup = makeGroup('DUMMY');
+    for (const mode of ['stand', 'block', 'counter'] as const) {
+      const b = makeToggle(mode.toUpperCase(), () => callbacks?.onSetDummyMode?.(mode));
+      b.dataset['dummyMode'] = mode;
+      this.dummyBtns.set(mode, b);
+      dummyGroup.appendChild(b);
+    }
+    this.trainingStripEl.append(dummyGroup);
 
     const p2Block = document.createElement('div');
     p2Block.className = 'hp-block hp-block--p2';
@@ -246,7 +285,7 @@ export class CombatHud {
     this.controlsBarEl = document.createElement('div');
     this.controlsBarEl.className = 'controls-legend';
     this.controlsBarEl.textContent =
-      'WASD MOVE | J M1 x4 (HOLD SPACE: UPPERCUT) | K HEAVY | F/P PARRY-BLOCK | SPACE DASH/EVASIVE | Q LOCK-ON | R AWAKENING | ESC PAUSE';
+      'WASD MOVE | J M1 x4 (HOLD SPACE: UPPERCUT) | K HEAVY | F/P BLOCK | SPACE DASH/EVASIVE | Q LOCK-ON | R AWAKENING | ESC PAUSE';
     this.movesLineEl = document.createElement('span');
     this.movesLineEl.className = 'controls-legend-moves';
     this.controlsBarEl.appendChild(this.movesLineEl);
@@ -254,7 +293,14 @@ export class CombatHud {
     this.damageLayerEl = document.createElement('div');
     this.damageLayerEl.className = 'damage-layer';
 
-    this.root.append(topBar, statusStrip, this.bannerEl, this.controlsBarEl, this.damageLayerEl);
+    this.root.append(
+      topBar,
+      statusStrip,
+      this.trainingStripEl,
+      this.bannerEl,
+      this.controlsBarEl,
+      this.damageLayerEl,
+    );
     container.appendChild(this.root);
   }
 
@@ -288,7 +334,19 @@ export class CombatHud {
     });
   }
 
+  private syncTrainingStrip(state: SandboxHudState): void {
+    const isTraining = state.mode === 'training';
+    const key = `${isTraining}|${state.training.dummyMode}`;
+    if (key === this.lastTrainingKey) return;
+    this.lastTrainingKey = key;
+    this.trainingStripEl.classList.toggle('training-strip--hidden', !isTraining);
+    for (const [mode, b] of this.dummyBtns) {
+      b.classList.toggle('training-pill--active', mode === state.training.dummyMode);
+    }
+  }
+
   public update(state: SandboxHudState, camera: THREE.Camera, dtSec: number): void {
+    this.syncTrainingStrip(state);
     const p1Ratio = Math.max(0, Math.min(state.p1Hp / Math.max(state.maxHp, 1), 1));
     const p2Ratio = Math.max(0, Math.min(state.p2Hp / Math.max(state.maxHp, 1), 1));
     const p1GuardRatio = Math.max(0, Math.min(state.p1Guard / Math.max(state.maxGuard, 1), 1));

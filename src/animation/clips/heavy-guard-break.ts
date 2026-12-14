@@ -9,13 +9,11 @@ import { GUARD, LEGS_LUNGE } from './stances.ts';
  */
 const COIL = mix(GUARD, {
   JNT_Root: { p: [0, 0, -0.03] },
-  JNT_LowerTorso: [2, 18, 0],
-  JNT_UpperTorso: [-4, 46, 0],
-  JNT_Shoulder_R: { p: [0, 0, -0.05] },
-  JNT_UpperArm_R: [46, 20, -40],
-  JNT_LowerArm_R: [-118, 0, 10],
-  JNT_UpperArm_L: [-82, -6, 6],
-  JNT_LowerArm_L: [-18, 0, 0],
+  JNT_LowerTorso: [2, -18, 0],
+  JNT_UpperTorso: [-4, -44, 0],
+  JNT_Shoulder_R: { p: [0, 0, -0.06] },
+  JNT_LowerArm_R: [-74, 0, 10],
+  JNT_LowerArm_L: [-14, 0, 0],
   JNT_Hand_L: [0, 0, -10],
   JNT_UpperLeg_L: [-26, 8, 8],
   JNT_LowerLeg_L: [30, 0, 0],
@@ -25,40 +23,35 @@ const COIL = mix(GUARD, {
 
 const MAX_COIL = mix(COIL, {
   JNT_Root: { p: [0, 0, -0.06] },
-  JNT_LowerTorso: [2, 24, 0],
-  JNT_UpperTorso: [-6, 58, 0],
-  JNT_UpperArm_R: [56, 22, -44],
+  JNT_LowerTorso: [2, -22, 0],
+  JNT_UpperTorso: [-6, -56, 0],
   JNT_LowerLeg_R: [60, 0, 0],
 });
 
 const TREMBLE = mix(MAX_COIL, {
-  JNT_UpperTorso: [-5, 55, 2],
-  JNT_UpperArm_R: [54, 22, -42],
+  JNT_UpperTorso: [-5, -53, 2],
 });
 
 const IMPACT = mix(GUARD, LEGS_LUNGE, {
   JNT_Root: { p: [0, 0, 0.12] },
-  JNT_LowerTorso: [12, -22, 0],
-  JNT_UpperTorso: [14, -56, 0],
-  JNT_Shoulder_R: { p: [0, 0, 0.07] },
-  JNT_UpperArm_R: [-114, -4, -4],
-  JNT_LowerArm_R: { r: [-2, 0, 0], s: 1.3 },
-  JNT_Hand_R: { p: [0, -0.2, 0], s: 1.12 },
-  JNT_UpperArm_L: [34, -10, 24],
-  JNT_LowerArm_L: [-104, 0, -12],
+  JNT_LowerTorso: [12, 20, 0],
+  JNT_UpperTorso: [14, 56, 0],
+  JNT_Shoulder_R: { p: [0, 0.01, 0.09] },
+  JNT_LowerArm_R: { r: [-2, 0, 0], s: 1.38 },
+  JNT_Hand_R: { p: [0, -0.24, 0], s: 1.12 },
+  JNT_LowerArm_L: [-70, 0, -12],
 });
 
 const FOLLOW = mix(IMPACT, {
-  JNT_UpperTorso: [12, -50, 0],
-  JNT_LowerArm_R: [-6, 0, 0],
-  JNT_Hand_R: { p: [0, -0.12, 0] },
+  JNT_UpperTorso: [12, 64, 0],
+  JNT_LowerArm_R: { r: [-8, 0, 0], s: 1.18 },
+  JNT_Hand_R: { p: [0, -0.14, 0] },
 });
 
 const RECOVER = mix(GUARD, {
-  JNT_LowerTorso: [8, -18, 0],
-  JNT_UpperTorso: [10, -24, 0],
-  JNT_UpperArm_R: [-60, 10, -14],
-  JNT_LowerArm_R: [-70, 0, 10],
+  JNT_LowerTorso: [8, 4, 0],
+  JNT_UpperTorso: [10, 18, 0],
+  JNT_LowerArm_R: [-60, 0, 10],
   JNT_UpperLeg_L: [-34, 6, 6],
   JNT_LowerLeg_L: [48, 0, 0],
 });
@@ -69,12 +62,12 @@ export const HEAVY_GUARD_BREAK_CLIP = poseClip({
   totalFrames: 46,
   keys: [
     { f: 0, pose: GUARD, ease: EASE.antic },
-    { f: 7, pose: COIL, ease: EASE.coil },
-    { f: 18, pose: MAX_COIL, ease: EASE.linear },
-    { f: 20, pose: TREMBLE, ease: EASE.snap },
-    { f: 23, pose: IMPACT, ease: EASE.recoil },
-    { f: 28, pose: FOLLOW, ease: EASE.recoil },
-    { f: 37, pose: RECOVER, ease: EASE.settle },
+    { f: 7, pose: COIL, ease: EASE.coil, aim: { R: [-0.75, 1.32, -0.5], L: [0.12, 1.38, 1.2] } },
+    { f: 18, pose: MAX_COIL, ease: EASE.linear, aim: { R: [-0.8, 1.38, -0.62], L: [0.1, 1.4, 1.25] } },
+    { f: 20, pose: TREMBLE, ease: EASE.snap, aim: { R: [-0.8, 1.4, -0.6], L: [0.1, 1.4, 1.25] } },
+    { f: 23, pose: IMPACT, ease: EASE.recoil, aim: { R: [0.02, 1.32, 1.75], L: [0.48, 1.0, -0.38] } },
+    { f: 28, pose: FOLLOW, ease: EASE.recoil, aim: { R: [0.5, 1.22, 1.4], L: [0.48, 1.0, -0.35] } },
+    { f: 37, pose: RECOVER, ease: EASE.settle, aim: { R: [-0.25, 1.25, 0.45] } },
     { f: 45, pose: GUARD },
   ],
   events: [

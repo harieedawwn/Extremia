@@ -8,6 +8,7 @@ import {
   type SandboxFighterId,
 } from '../fighters/roster.ts';
 import type { RenderResolutionMode } from '../render/index.ts';
+import type { SfxPreviewKind } from '../audio/audio-engine.ts';
 
 export type TouchControlsMode = 'auto' | 'on' | 'off';
 
@@ -38,6 +39,7 @@ export interface MenuScreensCallbacks {
   onSelectDifficulty: (diff: BotDifficulty) => void;
   onStartFight: (state: SelectScreenState) => void;
   onSettingsChange: (settings: GameSettings) => void;
+  onPreviewSfx?: (kind: SfxPreviewKind) => void;
   onResume: () => void;
   onRestart: () => void;
   onMainMenu: () => void;
@@ -694,6 +696,28 @@ export class MenuScreens {
     }
     debugRow.append(debugLabel, debugGroup);
 
+    // Combat SFX audition
+    const previewRow = document.createElement('div');
+    previewRow.className = 'settings-row';
+    const previewLabel = document.createElement('div');
+    previewLabel.className = 'settings-label';
+    previewLabel.textContent = 'PREVIEW SFX';
+    const previewGroup = document.createElement('div');
+    previewGroup.className = 'pill-group pill-group--wrap';
+    for (const item of [
+      { kind: 'punch', label: 'PUNCH' },
+      { kind: 'heavy', label: 'HEAVY' },
+      { kind: 'whoosh', label: 'WHOOSH' },
+      { kind: 'black_flash', label: 'BLACK FLASH' },
+    ] as const) {
+      const btn = this.makeSmallButton(item.label, () => {
+        this.callbacks.onPreviewSfx?.(item.kind);
+      });
+      btn.dataset['sfxPreview'] = item.kind;
+      previewGroup.appendChild(btn);
+    }
+    previewRow.append(previewLabel, previewGroup);
+
     // Controls Guide Shortcut
     const guideRow = document.createElement('div');
     guideRow.className = 'settings-row';
@@ -707,7 +731,7 @@ export class MenuScreens {
     guideBtn.dataset['settingsAction'] = 'controls';
     guideRow.append(guideLabel, guideBtn);
 
-    rows.append(volRow, resRow, touchRow, debugRow, guideRow);
+    rows.append(volRow, previewRow, resRow, touchRow, debugRow, guideRow);
     panel.append(header, rows);
     screen.appendChild(panel);
 
@@ -746,7 +770,7 @@ export class MenuScreens {
       ['J', 'Light Attack (M1 x4 Chain)'],
       ['HOLD SPACE + J (HIT 4)', 'Uppercut Launcher'],
       ['K', 'Heavy / Guard Break'],
-      ['F or P', 'Hold Block / Tap Perfect Parry'],
+      ['F or P', 'Hold Block'],
       ['SPACE', 'Flash Dash / Evasive Cancel'],
       ['1 - 5', 'Elemental Specials'],
       ['R', 'Awakening / Ultimate (100%)'],
@@ -779,7 +803,7 @@ export class MenuScreens {
       ['LOCK BUTTON', 'Toggle Camera Lock-On'],
       ['UPPER SCREEN DRAG', 'Orbit Camera'],
       ['M1 / HVY', 'Light Chain / Guard Break'],
-      ['BLK', 'Hold Block / Tap Perfect Parry'],
+      ['BLK', 'Hold Block'],
       ['DSH', 'Flash Dash / Evasive Cancel'],
       ['S1 - S5', 'Dynamic Fighter Specials'],
       ['AWK', 'Awakening (Pulses at 100%)'],

@@ -1613,3 +1613,68 @@ body,
   }
 }
 
+
+/* Training Mode quick toggle (Dummy stance) */
+.training-strip {
+  position: absolute;
+  top: max(88px, calc(env(safe-area-inset-top) + 78px));
+  left: max(12px, env(safe-area-inset-left));
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.training-strip--hidden {
+  display: none;
+}
+
+.training-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.training-label {
+  min-width: 46px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  color: var(--muted);
+}
+
+.training-pill {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  padding: 4px 8px;
+  cursor: pointer;
+  transition: transform 90ms ease, opacity 90ms ease;
+}
+
+.training-pill:active {
+  transform: scale(0.94);
+}
+
+.training-pill--active {
+  border-color: var(--accent);
+  background: var(--ink);
+  color: var(--accent);
+}
+
+@media (max-height: 460px) {
+  .training-strip {
+    top: max(62px, calc(env(safe-area-inset-top) + 54px));
+    gap: 3px;
+  }
+  .training-pill {
+    padding: 2px 6px;
+    font-size: 9px;
+  }
+}

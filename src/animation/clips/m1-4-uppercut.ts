@@ -13,9 +13,8 @@ const DIP = mix(GUARD, LEGS_CROUCH, {
   JNT_UpperTorso: [18, -30, 0],
   JNT_Shoulder_R: { p: [0, -0.02, -0.03] },
   JNT_UpperArm_R: [30, 10, -24],
-  JNT_LowerArm_R: [-84, 0, 10],
-  JNT_UpperArm_L: [-56, -14, 20],
-  JNT_LowerArm_L: [-100, 0, -12],
+  JNT_LowerArm_R: [-70, 0, 10],
+  JNT_LowerArm_L: [-40, 0, -8],
 });
 
 const STRIKE = mix(GUARD, {
@@ -24,10 +23,9 @@ const STRIKE = mix(GUARD, {
   JNT_UpperTorso: [-12, 36, 0],
   JNT_Shoulder_R: { p: [0, 0.03, 0.02] },
   JNT_UpperArm_R: [-158, 0, 8],
-  JNT_LowerArm_R: { r: [-10, 0, 0], s: 1.18 },
-  JNT_Hand_R: { p: [0, -0.16, 0] },
-  JNT_UpperArm_L: [28, 0, 22],
-  JNT_LowerArm_L: [-96, 0, -10],
+  JNT_LowerArm_R: { r: [-6, 0, 0], s: 1.3 },
+  JNT_Hand_R: { p: [0, -0.2, 0] },
+  JNT_LowerArm_L: [-64, 0, -10],
   JNT_UpperLeg_L: [-8, 4, 4],
   JNT_LowerLeg_L: [10, 0, 0],
   JNT_Foot_L: [30, 0, 0],
@@ -39,8 +37,8 @@ const STRIKE = mix(GUARD, {
 const APEX = mix(STRIKE, {
   JNT_UpperTorso: [-10, 30, 0],
   JNT_UpperArm_R: [-166, 0, 6],
-  JNT_LowerArm_R: [-14, 0, 0],
-  JNT_Hand_R: { p: [0, -0.08, 0] },
+  JNT_LowerArm_R: { r: [-12, 0, 0], s: 1.12 },
+  JNT_Hand_R: { p: [0, -0.1, 0] },
 });
 
 const LAND = mix(GUARD, {
@@ -60,9 +58,9 @@ export const M1_4_UPPERCUT_CLIP = poseClip({
   totalFrames: 30,
   keys: [
     { f: 0, pose: GUARD, ease: EASE.antic },
-    { f: 5, pose: DIP, ease: EASE.snap },
-    { f: 9, pose: STRIKE, ease: EASE.recoil, plant: false, lift: 0.12, gaze: [-22, 0] },
-    { f: 13, pose: APEX, ease: EASE.settle, plant: false, lift: 0.2, gaze: [-26, 0] },
+    { f: 5, pose: DIP, ease: EASE.snap, aim: { R: [-0.55, 0.78, -0.3], L: [0.32, 1.28, 0.75] } },
+    { f: 9, pose: STRIKE, ease: EASE.recoil, plant: false, lift: 0.12, gaze: [-22, 0], aim: { R: [-0.02, 2.05, 0.95], L: [0.5, 1.0, -0.3] } },
+    { f: 13, pose: APEX, ease: EASE.settle, plant: false, lift: 0.2, gaze: [-26, 0], aim: { R: [0.18, 2.6, 0.45], L: [0.55, 1.1, -0.25] } },
     { f: 20, pose: LAND, ease: EASE.settle },
     { f: 29, pose: GUARD },
   ],

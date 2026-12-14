@@ -8,7 +8,7 @@ description: PC/Mobile controls, zero-emoji English SVG UI, Web Audio layering, 
 
 ## 1. Language, UI & Controls
 - **100% simple English**, **ZERO emojis** anywhere in the app.
-- **PC Controls:** `WASD` Move, `Space` Dash / Evasive (during knockback), `Q` Toggle Lock-on, `J` Light Attack (M1 4-hit + Uppercut/Downslam), `K` Heavy / Guard Break, `F` (alt `P`) Block / Perfect Parry, `1–5` Specials, `R` Awakening / Ultimate.
+- **PC Controls:** `WASD` Move, `Space` Dash / Evasive (during knockback), `Q` Toggle Lock-on, `J` Light Attack (M1 4-hit + Uppercut/Downslam), `K` Heavy / Guard Break, `F` (alt `P`) Block, `1–5` Specials, `R` Awakening / Ultimate.
 - **Mobile Controls:**
   - Left thumb: Virtual joystick (`48–64px`) + Lock-on toggle button beside it.
   - Right thumb: Custom stylized **SVG buttons** (`60–80px`) arranged in a natural thumb arc (M1, Heavy, Block, Dash, Specials, Awakening) with radial SVG cooldown sweep.

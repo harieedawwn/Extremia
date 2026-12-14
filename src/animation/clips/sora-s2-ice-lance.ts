@@ -8,11 +8,10 @@ import { LEGS_LUNGE, SORA_STANCE } from './stances.ts';
  * X-Factor, DEF_LowerArm_R stretch, long Motor6D reach) -> held extension -> fencer recovery.
  */
 const DRAW = mix(SORA_STANCE, {
-  JNT_LowerTorso: [2, 20, 0],
-  JNT_UpperTorso: [-4, 30, 0],
-  JNT_UpperArm_R: [20, 30, -80],
-  JNT_LowerArm_R: [-120, 0, 0],
-  JNT_UpperArm_L: [-86, -4, 6],
+  JNT_LowerTorso: [2, -24, 0],
+  JNT_UpperTorso: [-4, -50, 0],
+  JNT_Shoulder_R: { p: [0, 0, -0.06] },
+  JNT_LowerArm_R: [-96, 0, 0],
   JNT_LowerArm_L: [-6, 0, 0],
   JNT_Hand_L: [0, 0, -10],
   JNT_UpperLeg_L: [-20, 10, 4],
@@ -22,20 +21,18 @@ const DRAW = mix(SORA_STANCE, {
 });
 
 const THRUST = mix(LEGS_LUNGE, {
-  JNT_LowerTorso: [8, -26, 0],
-  JNT_UpperTorso: [10, -32, 0],
-  JNT_Shoulder_R: { p: [0, 0, 0.07] },
-  JNT_UpperArm_R: [-106, -6, -2],
-  JNT_LowerArm_R: { r: [0, 0, 0], s: 1.22 },
-  JNT_Hand_R: { p: [0, -0.22, 0] },
-  JNT_UpperArm_L: [30, -10, 26],
-  JNT_LowerArm_L: [-90, 0, 0],
+  JNT_LowerTorso: [8, 18, 0],
+  JNT_UpperTorso: [10, 54, 0],
+  JNT_Shoulder_R: { p: [0, 0.01, 0.09] },
+  JNT_LowerArm_R: { r: [0, 0, 0], s: 1.32 },
+  JNT_Hand_R: { p: [0, -0.24, 0] },
+  JNT_LowerArm_L: [-30, 0, 0],
 });
 
 const HOLD = mix(THRUST, {
-  JNT_UpperTorso: [10, -28, 0],
-  JNT_LowerArm_R: [-4, 0, 0],
-  JNT_Hand_R: { p: [0, -0.14, 0] },
+  JNT_UpperTorso: [10, 58, 0],
+  JNT_LowerArm_R: { r: [-4, 0, 0], s: 1.16 },
+  JNT_Hand_R: { p: [0, -0.16, 0] },
 });
 
 const RECOVER = mix(SORA_STANCE, {
@@ -51,9 +48,9 @@ export const SORA_S2_ICE_LANCE_CLIP = poseClip({
   totalFrames: 32,
   keys: [
     { f: 0, pose: SORA_STANCE, ease: EASE.antic },
-    { f: 6, pose: DRAW, ease: EASE.snap },
-    { f: 10, pose: THRUST, ease: EASE.recoil },
-    { f: 15, pose: HOLD, ease: EASE.recoil },
+    { f: 6, pose: DRAW, ease: EASE.snap, aim: { R: [-0.7, 1.55, -0.45], L: [0.15, 1.4, 1.25] } },
+    { f: 10, pose: THRUST, ease: EASE.recoil, aim: { R: [0.02, 1.3, 1.9], L: [0.75, 1.15, -0.45] } },
+    { f: 15, pose: HOLD, ease: EASE.recoil, aim: { R: [0.12, 1.3, 1.8], L: [0.75, 1.15, -0.45] } },
     { f: 22, pose: RECOVER, ease: EASE.settle },
     { f: 31, pose: SORA_STANCE },
   ],

@@ -44,6 +44,15 @@ export interface AnimDebugHandle {
   setCameraOrbit?: (forwardYawRad: number, pitchRad: number, distance?: number) => void;
   setP1Position?: (x: number, z: number) => void;
   getP1Position?: () => { x: number; z: number };
+  getCombatDebug?: () => {
+    mode: string;
+    dummyMode: string;
+    p1State: string;
+    p2State: string;
+    p2ClipId: string;
+    p2Pos: { x: number; z: number };
+    p2Hp: number;
+  };
 }
 
 declare global {

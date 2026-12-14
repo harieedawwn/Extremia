@@ -19,7 +19,6 @@ import { M1_2_CROSS_CLIP } from './m1-2-cross.ts';
 import { M1_3_ROUNDHOUSE_CLIP } from './m1-3-roundhouse.ts';
 import { M1_4_DOWNSLAM_CLIP } from './m1-4-downslam.ts';
 import { M1_4_UPPERCUT_CLIP } from './m1-4-uppercut.ts';
-import { PARRY_FLASH_CLIP } from './parry-flash.ts';
 import { SORA_AWAKENING_ABSOLUTE_ZERO_CLIP } from './sora-awakening-absolute-zero.ts';
 import { SORA_S1_FROST_STEP_CLIP } from './sora-s1-frost-step.ts';
 import { SORA_S2_ICE_LANCE_CLIP } from './sora-s2-ice-lance.ts';
@@ -51,7 +50,6 @@ export const COMBAT_ANIMATION_CLIPS: readonly CombatAnimationClip[] = [
   HEAVY_GUARD_BREAK_CLIP,
   // Defense & reactions
   BLOCK_IDLE_CLIP,
-  PARRY_FLASH_CLIP,
   GUARD_BREAK_STAGGER_CLIP,
   HITSTUN_LIGHT_CLIP,
   HITSTUN_HEAVY_CLIP,
@@ -131,5 +129,4 @@ export {
   M1_3_ROUNDHOUSE_CLIP,
   M1_4_DOWNSLAM_CLIP,
   M1_4_UPPERCUT_CLIP,
-  PARRY_FLASH_CLIP,
 };

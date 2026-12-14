@@ -143,6 +143,10 @@ async function bootstrap(): Promise<void> {
   keyboard.attach();
   keyboard.setEnabled(autoStart);
 
+  // Decode the cinematic combat SFX (Web Audio decodeAudioData) behind the loading screen
+  loadingOverlay.setStatus('DECODING COMBAT AUDIO...');
+  await audioEngine.preloadSfx();
+
   loadingOverlay.setStatus('BAKING PROCEDURAL VFX...');
   const proceduralVfxTex = createProceduralVfxDataTexture();
 
@@ -262,6 +266,10 @@ async function bootstrap(): Promise<void> {
     onToggleFullscreen: () => {
       audioEngine.playUiClick();
       handleToggleFullscreen();
+    },
+    onSetDummyMode: (mode) => {
+      sandbox.setTrainingSettings({ dummyMode: mode });
+      syncSwitcherState();
     },
   });
   const fpsHud = new FpsHud(hudRoot);
@@ -447,6 +455,9 @@ async function bootstrap(): Promise<void> {
     sandbox.setBotDifficulty(activeDifficulty);
     sandbox.setMatchFormat(activeFormat);
     sandbox.setMode(activeMode);
+    if (activeMode === 'training') {
+      sandbox.setTrainingSettings({ dummyMode: 'stand' });
+    }
     sandbox.rematch();
 
     menuScreens.hideAll();
@@ -552,6 +563,7 @@ async function bootstrap(): Promise<void> {
       },
       onStartFight: (sel) => startMatchFromSelect(sel),
       onSettingsChange: (next) => applySettings(next),
+      onPreviewSfx: (kind) => audioEngine.previewSfx(kind),
       onResume: () => resumeFromPause(),
       onRestart: () => {
         menuScreens.hideAll();
@@ -580,6 +592,7 @@ async function bootstrap(): Promise<void> {
     listClipIds: () => sandbox.p1Evaluator.listClipIds(),
     playClip: (clipId: string) => sandbox.debugPlayClip(clipId),
     getP1Position: () => ({ x: sandbox.getP1Position().x, z: sandbox.getP1Position().z }),
+    getCombatDebug: () => sandbox.getCombatDebug(),
     setCameraOrbit: (forwardYawRad: number, pitchRad: number, distance?: number) => {
       cameraController.setOrbit(forwardYawRad, pitchRad, distance);
       cameraController.update({

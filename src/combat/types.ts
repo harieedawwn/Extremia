@@ -3,7 +3,6 @@ import type * as THREE from 'three';
 export const MAX_HP = 100;
 export const MAX_GUARD = 100;
 export const GUARD_CRUSH_FRAMES = 36;
-export const PERFECT_PARRY_WINDOW_FRAMES = 4;
 export const EVASIVE_COOLDOWN_SEC = 20;
 export const INPUT_BUFFER_FRAMES = 10;
 export const MAX_HITSTOP_MS = 140;
@@ -14,7 +13,6 @@ export type CombatFighterState =
   | 'DASH'
   | 'ATTACK'
   | 'BLOCK'
-  | 'PARRY'
   | 'HITSTUN'
   | 'GUARD_CRUSH'
   | 'LAUNCHED'

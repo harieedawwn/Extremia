@@ -1,3 +1,5 @@
+import { SfxBank, type SfxSoundId } from './sfx-packs.ts';
+
 export interface SfxLayerOptions {
   /** Pitch jitter range (default +/-7.5% within Rule 04's +/-5-10% window). */
   pitchJitter?: number;
@@ -6,9 +8,14 @@ export interface SfxLayerOptions {
 
 export type AudioElement = 'fire' | 'frost' | 'void' | 'neutral';
 
+export type SfxPreviewKind = 'punch' | 'heavy' | 'whoosh' | 'black_flash';
+
 /**
- * Pure Web Audio API Procedural Combat Audio Engine (Milestone 4):
- * - Zero external audio files, zero `html5: true` HTMLAudioElement usage.
+ * Pure Web Audio API Combat Audio Engine:
+ * - Cinematic anime combat SFX decoded with AudioContext.decodeAudioData()
+ *   into AudioBuffers and played via AudioBufferSourceNode with +/-4% pitch variation.
+ *   Zero `html5: true` / HTMLAudioElement usage. Procedural layers remain as a fallback
+ *   until the buffers finish decoding.
  * - Unlocks AudioContext.resume() on first pointerdown/keydown.
  * - Routes all SFX through a master DynamicsCompressorNode to prevent clipping.
  * - Uses a single pre-baked white noise buffer + soft wave-shaper curve for 0-asset layered SFX.
@@ -23,10 +30,57 @@ export class CombatAudioEngine {
   private distortionCurve: Float32Array<ArrayBuffer> | null = null;
   private unlocked = false;
   private masterVolume = 0.85;
+  private readonly bank = new SfxBank();
+  private readonly lastPlayAt = new Map<SfxSoundId, number>();
+
+  /**
+   * Creates the (suspended) AudioContext early and decodes the combat SFX behind the
+   * loading screen so the first hit never waits on a decode.
+   */
+  public preloadSfx(): Promise<void> {
+    const ctx = this.ensureContext();
+    if (!ctx) return Promise.resolve();
+    return this.bank.load(ctx).catch((err: unknown) => {
+      console.warn('[audio] SFX preload failed, using procedural fallback.', err);
+    });
+  }
+
+  /** Plays a short preview of one sound class (Settings audition). */
+  public previewSfx(kind: SfxPreviewKind): void {
+    if (kind === 'punch') this.playLightHit();
+    else if (kind === 'heavy') this.playHeavyHit();
+    else if (kind === 'whoosh') this.playWhoosh(true);
+    else this.playBlackFlash();
+  }
+
+  /** Plays one decoded sample; returns false when buffers are not ready yet. */
+  private playSample(id: SfxSoundId, gain = 1): boolean {
+    if (!this.isReady()) return false;
+    const ctx = this.context!;
+    const buffer = this.bank.pick(id);
+    if (!buffer) {
+      void this.bank.load(ctx).catch(() => undefined);
+      return false;
+    }
+    const now = ctx.currentTime;
+    const last = this.lastPlayAt.get(id) ?? -1;
+    if (now - last < 0.035) return true; // collapse exact duplicates inside one frame burst
+    this.lastPlayAt.set(id, now);
+
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.playbackRate.value = 1 + (Math.random() * 2 - 1) * 0.04;
+    const g = ctx.createGain();
+    g.gain.value = gain;
+    src.connect(g);
+    g.connect(this.sfxBus!);
+    src.start(now);
+    return true;
+  }
 
   public attachUnlockListener(): void {
-    window.addEventListener('pointerdown', this.handleFirstUserGesture, { once: true });
-    window.addEventListener('keydown', this.handleFirstUserGesture, { once: true });
+    window.addEventListener('pointerdown', this.handleFirstUserGesture, { passive: true });
+    window.addEventListener('keydown', this.handleFirstUserGesture);
   }
 
   public isUnlocked(): boolean {
@@ -92,6 +146,7 @@ export class CombatAudioEngine {
   /** Layered light punch/kick impact: crisp transient slap + tight mid-low punch thump. */
   public playLightHit(): void {
     if (!this.isReady()) return;
+    if (this.playSample('punch_light')) return;
     const rate = this.computeJitteredRate();
     this.playOscDrop(190 * rate, 62, 0.085, 'triangle', 0.26);
     this.playFilteredNoise(0.055, 'bandpass', 1750 * rate, 1.8, 0.18);
@@ -100,15 +155,24 @@ export class CombatAudioEngine {
   /** Layered heavy impact: punchy low sub-thump + mid crack + crisp noise burst. */
   public playHeavyHit(): void {
     if (!this.isReady()) return;
+    if (this.playSample('hit_heavy')) return;
     const rate = this.computeJitteredRate();
     this.playOscDrop(135 * rate, 36, 0.16, 'sine', 0.36);
     this.playOscDrop(280 * rate, 88, 0.1, 'sawtooth', 0.16);
     this.playFilteredNoise(0.11, 'bandpass', 1200 * rate, 1.2, 0.28);
   }
 
-  /** Guarded/blocked hit: dull wood-like muted thud. */
+  /** Medium impact (kicks, crosses, launchers): falls back to the light layer set. */
+  public playMediumHit(): void {
+    if (!this.isReady()) return;
+    if (this.playSample('hit_medium')) return;
+    this.playLightHit();
+  }
+
+  /** Guarded/blocked hit: dull forearm thud. */
   public playBlockHit(): void {
     if (!this.isReady()) return;
+    if (this.playSample('block')) return;
     const rate = this.computeJitteredRate();
     this.playOscDrop(240 * rate, 110, 0.07, 'square', 0.13);
     this.playFilteredNoise(0.045, 'lowpass', 720 * rate, 1.0, 0.14);
@@ -117,6 +181,7 @@ export class CombatAudioEngine {
   /** Swing / air whoosh (light or heavy). */
   public playWhoosh(heavy = false): void {
     if (!this.isReady()) return;
+    if (this.playSample(heavy ? 'whoosh_heavy' : 'whoosh_light')) return;
     const ctx = this.context!;
     const now = ctx.currentTime;
     const rate = this.computeJitteredRate();
@@ -145,6 +210,7 @@ export class CombatAudioEngine {
   /** High-speed FlashStep dash / teleport air cut. */
   public playDashWhoosh(): void {
     if (!this.isReady()) return;
+    if (this.playSample('dash')) return;
     const rate = this.computeJitteredRate();
     this.playWhoosh(false);
     this.playOscDrop(540 * rate, 180, 0.11, 'triangle', 0.12);
@@ -157,20 +223,10 @@ export class CombatAudioEngine {
     this.playOscDrop(115 * rate, 48, 0.04, 'sine', 0.07);
   }
 
-  /** 4-frame Perfect Parry: bright metallic harmonic ring + sharp high transient. */
-  public playParryPing(): void {
-    if (!this.isReady()) return;
-    const rate = this.computeJitteredRate({ pitchJitter: 0.05 });
-    // Inharmonic metallic partials
-    this.playBellPartial(1480 * rate, 0.26, 0.22);
-    this.playBellPartial(2310 * rate, 0.22, 0.16);
-    this.playBellPartial(3490 * rate, 0.15, 0.1);
-    this.playFilteredNoise(0.035, 'highpass', 3200, 1.0, 0.16);
-  }
-
   /** Guard Break shatter: crystalline crack + descending sub collapse. */
   public playGuardBreak(): void {
     if (!this.isReady()) return;
+    if (this.playSample('guard_break')) return;
     const rate = this.computeJitteredRate();
     this.playOscDrop(160 * rate, 38, 0.28, 'sawtooth', 0.28);
     this.playFilteredNoise(0.22, 'highpass', 1800 * rate, 1.4, 0.3);
@@ -181,6 +237,7 @@ export class CombatAudioEngine {
   /** Evasive Cancel radial burst. */
   public playEvasiveBurst(): void {
     if (!this.isReady()) return;
+    if (this.playSample('dash', 1.15)) return;
     const rate = this.computeJitteredRate();
     this.playOscDrop(680 * rate, 190, 0.16, 'triangle', 0.2);
     this.playFilteredNoise(0.14, 'bandpass', 2200 * rate, 1.4, 0.2);
@@ -220,6 +277,10 @@ export class CombatAudioEngine {
    */
   public playBlackFlash(): void {
     if (!this.isReady()) return;
+    if (this.playSample('black_flash')) {
+      this.duckBgm(0.8, 0.2);
+      return;
+    }
     const ctx = this.context!;
     const now = ctx.currentTime;
     const rate = this.computeJitteredRate({ pitchJitter: 0.05 });
@@ -386,13 +447,13 @@ export class CombatAudioEngine {
     src.stop(now + durationSec + 0.015);
   }
 
-  private readonly handleFirstUserGesture = (): void => {
+  private ensureContext(): AudioContext | null {
     if (!this.context) {
       const AudioCtx = window.AudioContext;
       if (!AudioCtx) {
-        return;
+        return null;
       }
-      this.context = new AudioCtx();
+      this.context = new AudioCtx({ latencyHint: 'interactive' });
       this.compressor = this.context.createDynamicsCompressor();
       this.compressor.threshold.value = -12;
       this.compressor.knee.value = 18;
@@ -427,8 +488,13 @@ export class CombatAudioEngine {
         curve[i] = ((3 + k) * x * 20 * (Math.PI / 180)) / (Math.PI + k * Math.abs(x));
       }
       this.distortionCurve = curve;
+      void this.bank.load(this.context).catch(() => undefined);
     }
+    return this.context;
+  }
 
+  private readonly handleFirstUserGesture = (): void => {
+    if (!this.ensureContext() || !this.context) return;
     if (this.context.state === 'suspended') {
       void this.context.resume().then(() => {
         this.unlocked = true;

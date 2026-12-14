@@ -192,7 +192,7 @@ export class TouchControls {
         '<path d="M12 5.5L7 7.5v3.5c0 3.4 2.1 6.6 5 7.6 2.9-1 5-4.2 5-7.6V7.5l-5-2z" fill="currentColor" opacity="0.35" />',
       onPress: () => {},
     });
-    // Custom hold-block + tap-parry pointer handling
+    // Custom hold-block pointer handling
     this.blkBtn.addEventListener('pointerdown', this.handleBlockDown);
     this.blkBtn.addEventListener('pointerup', this.handleBlockUp);
     this.blkBtn.addEventListener('pointercancel', this.handleBlockUp);
