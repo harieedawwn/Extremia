@@ -394,6 +394,10 @@ export class SandboxCombatController {
   }
 
   public setMode(nextMode: CombatMode): void {
+    if (nextMode === 'training' && this.mode !== 'training') {
+      // Entering Training always starts with a passive STAND dummy.
+      this.training = { ...this.training, dummyMode: 'stand' };
+    }
     this.mode = nextMode;
     this.p1RoundsWon = 0;
     this.p2RoundsWon = 0;
@@ -414,7 +418,17 @@ export class SandboxCombatController {
   }
 
   public setTrainingSettings(partial: Partial<TrainingSettings>): void {
+    const prevDummy = this.training.dummyMode;
     this.training = { ...this.training, ...partial };
+    if (prevDummy !== this.training.dummyMode) {
+      this.botAi.reset();
+      if (this.mode === 'training' && this.training.dummyMode !== 'counter') {
+        const s = this.p2.state;
+        if (s === 'ATTACK' || s === 'DASH' || s === 'CINEMATIC_FOLLOWUP' || s === 'AWAKENING' || s === 'BLOCK' || s === 'PARRY') {
+          this.returnToNeutral(this.p2, false);
+        }
+      }
+    }
     if (this.mode === 'training' && this.training.noCooldown) {
       this.p1.awakening = 100;
       this.p1.evasiveCooldown = 0;
@@ -713,6 +727,26 @@ export class SandboxCombatController {
     );
   }
 
+  public getCombatDebug(): {
+    mode: string;
+    dummyMode: string;
+    p1State: string;
+    p2State: string;
+    p2ClipId: string;
+    p2Pos: { x: number; z: number };
+    p2Hp: number;
+  } {
+    return {
+      mode: this.mode,
+      dummyMode: this.training.dummyMode,
+      p1State: this.p1.state,
+      p2State: this.p2.state,
+      p2ClipId: this.p2.evaluator.getActiveClipId() ?? 'Idle',
+      p2Pos: { x: this.p2.pos.x, z: this.p2.pos.z },
+      p2Hp: this.p2.hp,
+    };
+  }
+
   public getHudState(): SandboxHudState {
     const roundsToWin = this.matchFormat === 'bo3' ? 2 : 1;
     return {
@@ -993,7 +1027,36 @@ export class SandboxCombatController {
     return false;
   }
 
+  /**
+   * Training Dummy (STAND / BLOCK): the Bot AI is fully bypassed. P2 never walks, dashes,
+   * or attacks. It only reacts to incoming hits (hitstun, knockback, guard crush) and
+   * recovers to upright idle. BLOCK simply holds guard. Only COUNTER runs the AI brain.
+   */
+  private stepTrainingDummyPassive(dt: number): void {
+    const f = this.p2;
+    const holdBlock = this.training.dummyMode === 'block' && f.guard > 5;
+    if (holdBlock && (f.state === 'IDLE' || f.state === 'MOVE')) {
+      f.state = 'BLOCK';
+      f.evaluator.playClip('Block_Idle', { blendFrames: 3 });
+    }
+    // Safety net: a passive dummy can never be mid-attack, dash, or special.
+    if (
+      f.state === 'ATTACK' ||
+      f.state === 'DASH' ||
+      f.state === 'CINEMATIC_FOLLOWUP' ||
+      f.state === 'AWAKENING'
+    ) {
+      this.returnToNeutral(f, false);
+    }
+    this.botMoveDir.set(0, 0, 0);
+    this.stepFighterLocomotion(f, this.p1, this.botMoveDir, false, holdBlock, dt, true);
+  }
+
   private stepP2Brain(dt: number): void {
+    if (this.mode === 'training' && this.training.dummyMode !== 'counter') {
+      this.stepTrainingDummyPassive(dt);
+      return;
+    }
     const f = this.p2;
     const moveset = this.getMoveset(f);
     const specialCount = moveset ? moveset.specials.length : 0;
@@ -1841,8 +1904,12 @@ export class SandboxCombatController {
       this.audio.playBlackFlash();
     } else {
       this.vfx.spawnHitSpark(this.scratchHitPos, isHeavy, element);
-      if (isHeavy) {
+      // 3-tier impact audio: Light Punch / Medium (kicks, crosses) / Heavy finisher & slam
+      const isKick = attacker.attackMeta.bone.startsWith('JNT_Foot') || attacker.attackMeta.bone.startsWith('JNT_LowerLeg');
+      if (isFinisherLaunch || flags.guardBreak || damage >= 13) {
         this.audio.playHeavyHit();
+      } else if (isHeavy || isKick || damage >= 10) {
+        this.audio.playMediumHit();
       } else {
         this.audio.playLightHit();
       }

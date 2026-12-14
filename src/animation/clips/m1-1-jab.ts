@@ -1,144 +1,71 @@
-import type { CombatAnimationClip } from '../motor6d-combat-schema.ts';
+import { EASE, hit, mix, poseClip } from './clip-kit.ts';
+import { GUARD } from './stances.ts';
 
 /**
- * Starter Clip 4: M1_1_Jab (16f)
- * Fast 5f startup left jab with crisp hip-shoulder snap, DEF_LowerArm_L volume-preserving stretch,
- * detached Motor6D fist reach (>= 25% expansion), 3f active hitbox (f5..f8), and cancel_window (f9).
+ * M1_1_Jab (16f): long, loose lead-hand snap.
+ * Open-chest load (f2): the lead shoulder rolls back, the lead fist draws wide and the rear arm
+ * floats out for balance -> full arm-span extension on the centerline (f5, near-straight elbow,
+ * shoulder driven forward, DEF_LowerArm_L stretch + detached Motor6D fist reach) -> the fist
+ * swings on past the centerline (f8) -> relaxed settle back to guard.
  */
-export const M1_1_JAB_CLIP: CombatAnimationClip = {
+const LOAD = mix(GUARD, {
+  JNT_Root: { p: [0, -0.04, -0.03] },
+  JNT_LowerTorso: [6, -2, 0],
+  JNT_UpperTorso: [4, 16, 0],
+  JNT_Shoulder_L: { p: [0, 0, -0.04] },
+  JNT_LowerArm_L: [-72, 0, -8],
+  JNT_LowerArm_R: [-58, 0, 10],
+});
+
+const IMPACT = mix(GUARD, {
+  JNT_Root: { p: [0, -0.05, 0.1] },
+  JNT_LowerTorso: [8, -8, 0],
+  JNT_UpperTorso: [10, -40, -4],
+  JNT_Shoulder_L: { p: [0, 0.01, 0.07] },
+  JNT_LowerArm_L: { r: [-3, 0, 0], s: 1.4 },
+  JNT_Hand_L: { p: [0, -0.2, 0] },
+  JNT_LowerArm_R: [-70, 0, 12],
+  JNT_UpperLeg_L: [-36, 6, 8],
+  JNT_LowerLeg_L: [52, 0, 0],
+  JNT_UpperLeg_R: [26, -12, -10],
+  JNT_LowerLeg_R: [22, 0, 0],
+});
+
+const SWING_THROUGH = mix(IMPACT, {
+  JNT_UpperTorso: [10, -48, -4],
+  JNT_LowerArm_L: { r: [-10, 0, 0], s: 1.2 },
+  JNT_Hand_L: { p: [0, -0.12, 0] },
+});
+
+const SETTLE = mix(GUARD, {
+  JNT_LowerTorso: [6, -12, 0],
+  JNT_UpperTorso: [8, -18, 0],
+  JNT_LowerArm_L: [-58, 0, -10],
+});
+
+export const M1_1_JAB_CLIP = poseClip({
   id: 'M1_1_Jab',
   category: 'm1',
-  fps: 60,
   totalFrames: 16,
-  loop: false,
-  tracks: {
-    JNT_Root: [
-      { frame: 0, rotDeg: [0, 0, 0], posOffset: [0, -0.03, 0], easing: 'easeInBack' },
-      { frame: 2, rotDeg: [0, 0, 0], posOffset: [0, -0.026, -0.03], easing: 'animeSnap' },
-      { frame: 5, rotDeg: [0, 0, 0], posOffset: [0, -0.04, 0.08], easing: 'linear' },
-      { frame: 8, rotDeg: [0, 0, 0], posOffset: [0, -0.035, 0.06], easing: 'heavyRecoil' },
-      { frame: 15, rotDeg: [0, 0, 0], posOffset: [0, -0.025, 0], easing: 'linear' },
-    ],
-    JNT_LowerTorso: [
-      { frame: 0, rotDeg: [4, -10, 0], easing: 'easeInBack' },
-      { frame: 2, rotDeg: [6, 12, 0], easing: 'animeSnap' },
-      { frame: 5, rotDeg: [8, -14, 0], easing: 'linear' },
-      { frame: 8, rotDeg: [8, -12, 0], easing: 'heavyRecoil' },
-      { frame: 15, rotDeg: [4, -14, 0], easing: 'linear' },
-    ],
-    JNT_UpperTorso: [
-      { frame: 0, rotDeg: [6, -6, 0], easing: 'easeInBack' },
-      { frame: 2, rotDeg: [8, 18, 0], easing: 'animeSnap' },
-      // Impact: -28 deg local yaw (X-factor = 28 deg >= 25 deg), driving left shoulder forward into +Z
-      { frame: 5, rotDeg: [10, -28, -4], easing: 'linear' },
-      { frame: 8, rotDeg: [9, -24, -3], easing: 'heavyRecoil' },
-      { frame: 15, rotDeg: [6, -10, 0], easing: 'linear' },
-    ],
-    JNT_Neck: [
-      { frame: 0, rotDeg: [-4, 8, 0], easing: 'easeInBack' },
-      { frame: 2, rotDeg: [-6, -14, 0], easing: 'animeSnap' },
-      { frame: 5, rotDeg: [-8, 18, 2], easing: 'linear' },
-      { frame: 8, rotDeg: [-7, 16, 1], easing: 'heavyRecoil' },
-      { frame: 15, rotDeg: [-4, 10, 0], easing: 'linear' },
-    ],
-    JNT_Head: [
-      { frame: 0, rotDeg: [-4, 8, 0], easing: 'easeInBack' },
-      { frame: 2, rotDeg: [-6, -14, 0], easing: 'animeSnap' },
-      { frame: 5, rotDeg: [-8, 22, 2], easing: 'linear' },
-      { frame: 8, rotDeg: [-7, 18, 1], easing: 'heavyRecoil' },
-      { frame: 15, rotDeg: [-4, 14, 0], easing: 'linear' },
-    ],
-    JNT_Shoulder_L: [
-      { frame: 0, rotDeg: [0, 0, 0], posOffset: [0, 0, 0], easing: 'easeInBack' },
-      { frame: 2, rotDeg: [0, 12, 0], posOffset: [0, 0, -0.03], easing: 'animeSnap' },
-      { frame: 5, rotDeg: [0, -18, 0], posOffset: [0, 0, 0.04], easing: 'linear' },
-      { frame: 8, rotDeg: [0, -14, 0], posOffset: [0, 0, 0.03], easing: 'heavyRecoil' },
-      { frame: 15, rotDeg: [0, 0, 0], posOffset: [0, 0, 0], easing: 'linear' },
-    ],
-    // Punching left arm: snappy forward jab with DEF_LowerArm_L stretch + detached hand reach
-    JNT_UpperArm_L: [
-      { frame: 0, rotDeg: [-42, -10, 16], easing: 'easeInBack' },
-      { frame: 2, rotDeg: [-24, 18, 26], easing: 'animeSnap' },
-      { frame: 5, rotDeg: [-88, -12, 8], easing: 'linear' },
-      { frame: 8, rotDeg: [-84, -10, 8], easing: 'heavyRecoil' },
-      { frame: 15, rotDeg: [-44, -12, 16], easing: 'linear' },
-    ],
-    JNT_LowerArm_L: [
-      { frame: 0, rotDeg: [-80, 0, -10], stretchY: 1.0, easing: 'easeInBack' },
-      { frame: 2, rotDeg: [-112, 0, -8], stretchY: 0.92, easing: 'animeSnap' },
-      { frame: 5, rotDeg: [-4, 0, 0], stretchY: 1.42, easing: 'linear' },
-      { frame: 8, rotDeg: [-10, 0, 0], stretchY: 1.28, easing: 'heavyRecoil' },
-      { frame: 15, rotDeg: [-78, 0, -10], stretchY: 1.0, easing: 'linear' },
-    ],
-    JNT_Hand_L: [
-      { frame: 0, rotDeg: [0, 0, 0], posOffset: [0, 0, 0], easing: 'easeInBack' },
-      { frame: 2, rotDeg: [0, 0, 0], posOffset: [0, 0.02, 0], easing: 'animeSnap' },
-      { frame: 5, rotDeg: [0, 18, 0], posOffset: [0, -0.18, 0], easing: 'linear' },
-      { frame: 8, rotDeg: [0, 14, 0], posOffset: [0, -0.12, 0], easing: 'heavyRecoil' },
-      { frame: 15, rotDeg: [0, 0, 0], posOffset: [0, 0, 0], easing: 'linear' },
-    ],
-    // Rear right arm pulls tight to guard hip/chin
-    JNT_UpperArm_R: [
-      { frame: 0, rotDeg: [-34, 14, -18], easing: 'easeInBack' },
-      { frame: 2, rotDeg: [-46, 18, -16], easing: 'animeSnap' },
-      { frame: 5, rotDeg: [18, 12, -26], easing: 'linear' },
-      { frame: 8, rotDeg: [12, 12, -24], easing: 'heavyRecoil' },
-      { frame: 15, rotDeg: [-34, 14, -18], easing: 'linear' },
-    ],
-    JNT_LowerArm_R: [
-      { frame: 0, rotDeg: [-98, 0, 12], easing: 'easeInBack' },
-      { frame: 5, rotDeg: [-104, 0, 14], easing: 'heavyRecoil' },
-      { frame: 15, rotDeg: [-98, 0, 12], easing: 'linear' },
-    ],
-    // Grounded lunge legs
-    JNT_UpperLeg_L: [
-      { frame: 0, rotDeg: [-20, 8, 6], easing: 'easeInBack' },
-      { frame: 5, rotDeg: [-34, 6, 8], easing: 'heavyRecoil' },
-      { frame: 15, rotDeg: [-20, 8, 6], easing: 'linear' },
-    ],
-    JNT_LowerLeg_L: [
-      { frame: 0, rotDeg: [34, 0, 0], easing: 'easeInBack' },
-      { frame: 5, rotDeg: [50, 0, 0], easing: 'heavyRecoil' },
-      { frame: 15, rotDeg: [34, 0, 0], easing: 'linear' },
-    ],
-    JNT_Foot_L: [
-      { frame: 0, rotDeg: [-14, 0, 0], easing: 'easeInBack' },
-      { frame: 5, rotDeg: [-16, 0, 0], easing: 'heavyRecoil' },
-      { frame: 15, rotDeg: [-14, 0, 0], easing: 'linear' },
-    ],
-    JNT_UpperLeg_R: [
-      { frame: 0, rotDeg: [10, -10, -8], easing: 'easeInBack' },
-      { frame: 5, rotDeg: [24, -12, -10], easing: 'heavyRecoil' },
-      { frame: 15, rotDeg: [10, -10, -8], easing: 'linear' },
-    ],
-    JNT_LowerLeg_R: [
-      { frame: 0, rotDeg: [22, 0, 0], easing: 'easeInBack' },
-      { frame: 5, rotDeg: [24, 0, 0], easing: 'heavyRecoil' },
-      { frame: 15, rotDeg: [22, 0, 0], easing: 'linear' },
-    ],
-    JNT_Foot_R: [
-      { frame: 0, rotDeg: [-26, 0, 0], easing: 'easeInBack' },
-      { frame: 5, rotDeg: [-36, 0, 0], easing: 'heavyRecoil' },
-      { frame: 15, rotDeg: [-26, 0, 0], easing: 'linear' },
-    ],
-  },
+  keys: [
+    { f: 0, pose: GUARD, ease: EASE.antic },
+    { f: 2, pose: LOAD, ease: EASE.snap, aim: { L: [0.5, 1.12, -0.02], R: [-0.55, 1.18, 0.25] } },
+    { f: 5, pose: IMPACT, ease: EASE.recoil, aim: { L: [-0.02, 1.32, 1.6], R: [-0.42, 1.0, -0.3] } },
+    { f: 8, pose: SWING_THROUGH, ease: EASE.settle, aim: { L: [-0.42, 1.24, 1.35], R: [-0.4, 1.02, -0.28] } },
+    { f: 12, pose: SETTLE, ease: EASE.settle },
+    { f: 15, pose: GUARD },
+  ],
   events: [
     { frame: 3, type: 'root_impulse', id: 'jab_step', payload: { forwardSpeed: 5.5 } },
     { frame: 4, type: 'sfx', id: 'swing_light' },
-    {
-      frame: 5,
-      type: 'hitbox_on',
-      id: 'm1_1_jab',
-      payload: {
-        bone: 'JNT_Hand_L',
-        radius: 0.52,
-        damage: 8,
-        guardDamage: 10,
-        hitstopMs: 55,
-        knockback: 4.5,
-      },
-    },
-    { frame: 8, type: 'hitbox_off', id: 'm1_1_jab' },
+    ...hit('m1_1_jab', 5, 3, {
+      bone: 'JNT_Hand_L',
+      radius: 0.52,
+      damage: 8,
+      guardDamage: 10,
+      hitstopMs: 55,
+      knockback: 4.5,
+    }),
     { frame: 9, type: 'cancel_window', id: 'm1_chain' },
   ],
-};
+});

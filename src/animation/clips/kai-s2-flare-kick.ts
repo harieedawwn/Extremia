@@ -70,9 +70,9 @@ export const KAI_S2_FLARE_KICK_CLIP = poseClip({
   totalFrames: 34,
   keys: [
     { f: 0, pose: KAI_STANCE, ease: EASE.antic },
-    { f: 5, pose: CHAMBER, ease: EASE.snap },
-    { f: 9, pose: APEX, ease: EASE.whip, gaze: [-12, 0] },
-    { f: 12, pose: AXE, ease: EASE.recoil, gaze: [6, 0] },
+    { f: 5, pose: CHAMBER, ease: EASE.snap, aim: { L: [0.75, 1.35, 0.3], R: [-0.75, 1.3, 0.1] } },
+    { f: 9, pose: APEX, ease: EASE.whip, gaze: [-12, 0], aim: { L: [0.85, 1.5, -0.1], R: [-0.85, 1.45, -0.25] } },
+    { f: 12, pose: AXE, ease: EASE.recoil, gaze: [6, 0], aim: { L: [0.75, 1.05, -0.35], R: [-0.75, 1.0, -0.4] } },
     { f: 17, pose: PLANT_FWD, ease: EASE.settle },
     { f: 24, pose: STEP_THROUGH, ease: EASE.settle },
     { f: 33, pose: KAI_STANCE },

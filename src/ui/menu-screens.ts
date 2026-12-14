@@ -8,6 +8,8 @@ import {
   type SandboxFighterId,
 } from '../fighters/roster.ts';
 import type { RenderResolutionMode } from '../render/index.ts';
+import type { SfxPreviewKind } from '../audio/audio-engine.ts';
+import { SFX_PACK_LABELS, parseSfxPack, type SfxPackId } from '../audio/sfx-packs.ts';
 
 export type TouchControlsMode = 'auto' | 'on' | 'off';
 
@@ -16,6 +18,7 @@ export interface GameSettings {
   resolutionMode: RenderResolutionMode;
   touchControlsMode: TouchControlsMode;
   debugOverlay: boolean;
+  sfxPack: SfxPackId;
 }
 
 export interface SelectScreenState {
@@ -38,6 +41,7 @@ export interface MenuScreensCallbacks {
   onSelectDifficulty: (diff: BotDifficulty) => void;
   onStartFight: (state: SelectScreenState) => void;
   onSettingsChange: (settings: GameSettings) => void;
+  onPreviewSfx?: (kind: SfxPreviewKind) => void;
   onResume: () => void;
   onRestart: () => void;
   onMainMenu: () => void;
@@ -51,6 +55,7 @@ export function loadSavedSettings(forceDebugFromUrl: boolean): GameSettings {
     resolutionMode: 'auto',
     touchControlsMode: 'auto',
     debugOverlay: forceDebugFromUrl,
+    sfxPack: 'a',
   };
   try {
     const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
@@ -74,6 +79,7 @@ export function loadSavedSettings(forceDebugFromUrl: boolean): GameSettings {
           ? parsed.touchControlsMode
           : defaults.touchControlsMode,
       debugOverlay: forceDebugFromUrl || parsed.debugOverlay === true,
+      sfxPack: parseSfxPack(parsed.sfxPack, defaults.sfxPack),
     };
   } catch {
     return defaults;
@@ -125,6 +131,7 @@ export class MenuScreens {
   private readonly resBtns = new Map<RenderResolutionMode, HTMLButtonElement>();
   private readonly touchBtns = new Map<TouchControlsMode, HTMLButtonElement>();
   private readonly debugBtns = new Map<boolean, HTMLButtonElement>();
+  private readonly sfxPackBtns = new Map<SfxPackId, HTMLButtonElement>();
 
   private selectState: SelectScreenState;
   private settings: GameSettings;
@@ -694,6 +701,49 @@ export class MenuScreens {
     }
     debugRow.append(debugLabel, debugGroup);
 
+    // SFX Pack A/B audition switcher
+    const sfxRow = document.createElement('div');
+    sfxRow.className = 'settings-row';
+    const sfxLabel = document.createElement('div');
+    sfxLabel.className = 'settings-label';
+    sfxLabel.textContent = 'SFX PACK';
+    const sfxGroup = document.createElement('div');
+    sfxGroup.className = 'pill-group';
+    for (const pack of ['a', 'b'] as const) {
+      const btn = this.makePillButton(SFX_PACK_LABELS[pack], () => {
+        this.settings = { ...this.settings, sfxPack: pack };
+        this.syncSettingsUi();
+        this.commitSettings();
+        this.callbacks.onPreviewSfx?.('punch');
+      });
+      btn.dataset['settingSfxPack'] = pack;
+      this.sfxPackBtns.set(pack, btn);
+      sfxGroup.appendChild(btn);
+    }
+    sfxRow.append(sfxLabel, sfxGroup);
+
+    const previewRow = document.createElement('div');
+    previewRow.className = 'settings-row';
+    const previewLabel = document.createElement('div');
+    previewLabel.className = 'settings-label';
+    previewLabel.textContent = 'PREVIEW SFX';
+    const previewGroup = document.createElement('div');
+    previewGroup.className = 'pill-group pill-group--wrap';
+    for (const item of [
+      { kind: 'punch', label: 'PUNCH' },
+      { kind: 'heavy', label: 'HEAVY' },
+      { kind: 'whoosh', label: 'WHOOSH' },
+      { kind: 'parry', label: 'PARRY' },
+      { kind: 'black_flash', label: 'BLACK FLASH' },
+    ] as const) {
+      const btn = this.makeSmallButton(item.label, () => {
+        this.callbacks.onPreviewSfx?.(item.kind);
+      });
+      btn.dataset['sfxPreview'] = item.kind;
+      previewGroup.appendChild(btn);
+    }
+    previewRow.append(previewLabel, previewGroup);
+
     // Controls Guide Shortcut
     const guideRow = document.createElement('div');
     guideRow.className = 'settings-row';
@@ -707,7 +757,7 @@ export class MenuScreens {
     guideBtn.dataset['settingsAction'] = 'controls';
     guideRow.append(guideLabel, guideBtn);
 
-    rows.append(volRow, resRow, touchRow, debugRow, guideRow);
+    rows.append(volRow, sfxRow, previewRow, resRow, touchRow, debugRow, guideRow);
     panel.append(header, rows);
     screen.appendChild(panel);
 
@@ -847,6 +897,9 @@ export class MenuScreens {
     }
     for (const [mode, btn] of this.touchBtns) {
       btn.classList.toggle('pill-btn--active', mode === this.settings.touchControlsMode);
+    }
+    for (const [pack, btn] of this.sfxPackBtns) {
+      btn.classList.toggle('pill-btn--active', pack === this.settings.sfxPack);
     }
     for (const [flag, btn] of this.debugBtns) {
       btn.classList.toggle('pill-btn--active', flag === this.settings.debugOverlay);

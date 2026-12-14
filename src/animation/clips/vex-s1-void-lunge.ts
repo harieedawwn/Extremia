@@ -8,10 +8,10 @@ import { LEGS_CROUCH, LEGS_LUNGE, VEX_STANCE } from './stances.ts';
  * DEF_LowerArm_R stretch (f14, 32 deg X-Factor) -> heavy follow-through.
  */
 const COIL = mix(VEX_STANCE, LEGS_CROUCH, {
-  JNT_LowerTorso: [16, 16, 0],
-  JNT_UpperTorso: [20, 28, 0],
-  JNT_UpperArm_R: [40, 16, -30],
-  JNT_LowerArm_R: [-110, 0, 0],
+  JNT_LowerTorso: [16, -14, 0],
+  JNT_UpperTorso: [20, -30, 0],
+  JNT_Shoulder_R: { p: [0, 0, -0.05] },
+  JNT_LowerArm_R: [-80, 0, 0],
   JNT_UpperArm_L: [-70, -10, 10],
   JNT_LowerArm_L: [-70, 0, 0],
   JNT_UpperLeg_L: [-50, 10, 16],
@@ -29,20 +29,18 @@ const SHOULDER_DRIVE = mix(LEGS_LUNGE, {
 });
 
 const STRAIGHT = mix(LEGS_LUNGE, {
-  JNT_LowerTorso: [12, -24, 0],
-  JNT_UpperTorso: [14, -32, 0],
-  JNT_Shoulder_R: { p: [0, 0, 0.08] },
-  JNT_UpperArm_R: [-114, -4, -4],
-  JNT_LowerArm_R: { r: [0, 0, 0], s: 1.24 },
-  JNT_Hand_R: { p: [0, -0.2, 0], s: 1.1 },
-  JNT_UpperArm_L: [36, -10, 26],
-  JNT_LowerArm_L: [-104, 0, -12],
+  JNT_LowerTorso: [12, 18, 0],
+  JNT_UpperTorso: [14, 52, 0],
+  JNT_Shoulder_R: { p: [0, 0.01, 0.09] },
+  JNT_LowerArm_R: { r: [-2, 0, 0], s: 1.34 },
+  JNT_Hand_R: { p: [0, -0.22, 0], s: 1.1 },
+  JNT_LowerArm_L: [-72, 0, -12],
 });
 
 const FOLLOW = mix(STRAIGHT, {
-  JNT_UpperTorso: [12, -28, 0],
-  JNT_LowerArm_R: [-8, 0, 0],
-  JNT_Hand_R: { p: [0, -0.1, 0] },
+  JNT_UpperTorso: [12, 60, 0],
+  JNT_LowerArm_R: { r: [-8, 0, 0], s: 1.16 },
+  JNT_Hand_R: { p: [0, -0.12, 0] },
 });
 
 const RECOVER = mix(VEX_STANCE, {
@@ -56,10 +54,10 @@ export const VEX_S1_VOID_LUNGE_CLIP = poseClip({
   totalFrames: 36,
   keys: [
     { f: 0, pose: VEX_STANCE, ease: EASE.antic },
-    { f: 6, pose: COIL, ease: EASE.snap },
-    { f: 10, pose: SHOULDER_DRIVE, ease: EASE.snap },
-    { f: 14, pose: STRAIGHT, ease: EASE.recoil },
-    { f: 20, pose: FOLLOW, ease: EASE.recoil },
+    { f: 6, pose: COIL, ease: EASE.snap, aim: { R: [-0.62, 0.95, -0.42], L: [0.3, 1.25, 0.85] } },
+    { f: 10, pose: SHOULDER_DRIVE, ease: EASE.snap, aim: { R: [-0.6, 1.05, -0.4] } },
+    { f: 14, pose: STRAIGHT, ease: EASE.recoil, aim: { R: [0.02, 1.25, 1.75], L: [0.48, 0.98, -0.36] } },
+    { f: 20, pose: FOLLOW, ease: EASE.recoil, aim: { R: [0.48, 1.18, 1.4], L: [0.48, 0.98, -0.34] } },
     { f: 28, pose: RECOVER, ease: EASE.settle },
     { f: 35, pose: VEX_STANCE },
   ],
