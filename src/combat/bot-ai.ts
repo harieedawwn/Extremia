@@ -48,10 +48,10 @@ const SPECIAL_ACTION_LIST: readonly CombatAction[] = [
  *         out of combos, chains Teleport Specials, and triggers Awakening.
  */
 export class BotAiController {
-  private thinkTimer = 0.25;
+  private thinkTimer = 0.34;
   private blockHoldTimer = 0;
   private strafeDir = 1;
-  private strafeTimer = 1.2;
+  private strafeTimer = 1.55;
   private counterPending = false;
   private counterDelay = 0;
 
@@ -63,10 +63,10 @@ export class BotAiController {
   };
 
   public reset(): void {
-    this.thinkTimer = 0.25;
+    this.thinkTimer = 0.34;
     this.blockHoldTimer = 0;
     this.strafeDir = 1;
-    this.strafeTimer = 1.0;
+    this.strafeTimer = 1.3;
     this.counterPending = false;
     this.counterDelay = 0;
   }
@@ -96,7 +96,7 @@ export class BotAiController {
     // mode === 'counter'
     if (obs.justBlockedOrHit) {
       this.counterPending = true;
-      this.counterDelay = 0.08;
+      this.counterDelay = 0.11;
     }
 
     if (this.counterPending) {
@@ -145,7 +145,7 @@ export class BotAiController {
     this.blockHoldTimer = Math.max(0, this.blockHoldTimer - dt);
     this.strafeTimer -= dt;
     if (this.strafeTimer <= 0) {
-      this.strafeTimer = 0.8 + Math.random() * 1.4;
+      this.strafeTimer = 1.05 + Math.random() * 1.8;
       this.strafeDir = Math.random() > 0.5 ? 1 : -1;
     }
 
@@ -156,10 +156,10 @@ export class BotAiController {
       const evasiveChance = difficulty === 'hard' ? 0.82 : difficulty === 'normal' ? 0.25 : 0.0;
       if (Math.random() < evasiveChance) {
         this.decision.action = 'dash_evasive';
-        this.thinkTimer = 0.45;
+        this.thinkTimer = 0.58;
         return this.decision;
       }
-      this.thinkTimer = 0.22;
+      this.thinkTimer = 0.3;
       return this.decision;
     }
 
@@ -175,26 +175,26 @@ export class BotAiController {
     // 3. Reactive Defense (Block or Hard 4-frame Perfect Parry attempt)
     if (obs.targetAttacking && dist < 3.0 && (obs.botState === 'IDLE' || obs.botState === 'MOVE')) {
       const defendRoll = Math.random();
-      if (difficulty === 'hard' && defendRoll < 0.42 && this.thinkTimer <= 0.08) {
+      if (difficulty === 'hard' && defendRoll < 0.4 && this.thinkTimer <= 0.1) {
         // Attempt crisp Parry_Flash right as attack approaches
         this.decision.action = 'block';
         this.decision.holdingBlock = true;
-        this.blockHoldTimer = 0.22;
-        this.thinkTimer = 0.14;
+        this.blockHoldTimer = 0.28;
+        this.thinkTimer = 0.2;
         return this.decision;
       }
-      if (difficulty === 'normal' && defendRoll < 0.26 && this.thinkTimer <= 0.05) {
+      if (difficulty === 'normal' && defendRoll < 0.25 && this.thinkTimer <= 0.06) {
         this.decision.action = 'block';
         this.decision.holdingBlock = true;
-        this.blockHoldTimer = 0.35;
-        this.thinkTimer = 0.28;
+        this.blockHoldTimer = 0.44;
+        this.thinkTimer = 0.36;
         return this.decision;
       }
       if (difficulty === 'easy' && defendRoll < 0.12 && this.thinkTimer <= 0) {
         this.decision.action = 'block';
         this.decision.holdingBlock = true;
-        this.blockHoldTimer = 0.42;
-        this.thinkTimer = 0.55;
+        this.blockHoldTimer = 0.52;
+        this.thinkTimer = 0.72;
         return this.decision;
       }
     }
@@ -208,7 +208,7 @@ export class BotAiController {
       (difficulty === 'hard' || (difficulty === 'normal' && Math.random() < 0.45))
     ) {
       this.decision.action = 'awakening';
-      this.thinkTimer = 0.6;
+      this.thinkTimer = 0.78;
       return this.decision;
     }
 
@@ -216,7 +216,7 @@ export class BotAiController {
     if (obs.botState === 'ATTACK' && obs.botCanCancel && dist < 2.65) {
       const maxChain = difficulty === 'hard' ? 4 : difficulty === 'normal' ? 3 : 2;
       if (obs.botComboStep > 0 && obs.botComboStep < maxChain) {
-        const chainChance = difficulty === 'hard' ? 0.92 : difficulty === 'normal' ? 0.68 : 0.35;
+        const chainChance = difficulty === 'hard' ? 0.9 : difficulty === 'normal' ? 0.65 : 0.35;
         if (Math.random() < chainChance) {
           this.decision.action = 'm1';
           return this.decision;
@@ -227,14 +227,14 @@ export class BotAiController {
         const teleportSlot = this.pickReadyTeleportSpecial(obs);
         if (teleportSlot) {
           this.decision.action = teleportSlot;
-          this.thinkTimer = 0.35;
+          this.thinkTimer = 0.46;
           return this.decision;
         }
       }
     }
 
     // 6. Neutral Movement & Spacing
-    const preferredRange = difficulty === 'easy' ? 3.2 : difficulty === 'normal' ? 2.0 : 1.75;
+    const preferredRange = difficulty === 'easy' ? 3.2 : difficulty === 'normal' ? 2.05 : 1.8;
     if (dist > preferredRange + 0.35) {
       this.decision.moveX = dirX;
       this.decision.moveZ = dirZ;
@@ -251,29 +251,29 @@ export class BotAiController {
       return this.decision;
     }
 
-    // 7. Whiff Punish (Hard reads recovery frames and punishes immediately)
+    // 7. Whiff Punish (Hard reads recovery frames and punishes deliberately)
     if (difficulty === 'hard' && obs.targetInRecovery && dist < 3.8) {
       const special = this.pickReadySpecial(obs, true);
       if (special) {
         this.decision.action = special;
-        this.thinkTimer = 0.28;
+        this.thinkTimer = 0.38;
         return this.decision;
       }
       if (dist < 2.4) {
         this.decision.action = 'heavy';
-        this.thinkTimer = 0.26;
+        this.thinkTimer = 0.34;
         return this.decision;
       }
     }
 
     // 8. Dash Gap-Close (Normal & Hard)
     if (dist > 3.6 && dist < 8.5 && obs.botDashReady) {
-      const dashChance = difficulty === 'hard' ? 0.55 : difficulty === 'normal' ? 0.3 : 0.06;
+      const dashChance = difficulty === 'hard' ? 0.5 : difficulty === 'normal' ? 0.28 : 0.06;
       if (Math.random() < dashChance) {
         this.decision.moveX = dirX;
         this.decision.moveZ = dirZ;
         this.decision.action = 'dash_evasive';
-        this.thinkTimer = difficulty === 'hard' ? 0.22 : 0.45;
+        this.thinkTimer = difficulty === 'hard' ? 0.3 : 0.58;
         return this.decision;
       }
     }
@@ -300,7 +300,7 @@ export class BotAiController {
         return this.decision;
       }
     } else if (dist < 4.5 && difficulty !== 'easy') {
-      const spChance = difficulty === 'hard' ? 0.42 : 0.2;
+      const spChance = difficulty === 'hard' ? 0.4 : 0.18;
       if (Math.random() < spChance) {
         const sp = this.pickReadySpecial(obs, difficulty === 'hard');
         if (sp) {
@@ -316,9 +316,9 @@ export class BotAiController {
   }
 
   private nextThinkDelay(difficulty: BotDifficulty): number {
-    if (difficulty === 'easy') return 0.55 + Math.random() * 0.4;
-    if (difficulty === 'normal') return 0.24 + Math.random() * 0.22;
-    return 0.1 + Math.random() * 0.12;
+    if (difficulty === 'easy') return 0.72 + Math.random() * 0.52;
+    if (difficulty === 'normal') return 0.32 + Math.random() * 0.28;
+    return 0.14 + Math.random() * 0.16;
   }
 
   private pickReadyTeleportSpecial(obs: BotObservation): CombatAction | null {

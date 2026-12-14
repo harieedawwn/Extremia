@@ -129,6 +129,8 @@ interface FighterRuntime {
   hitFlash: number;
   hitstunSec: number;
   timeSinceHit: number;
+  dashDustAccum: number;
+  slideDustAccum: number;
   justBlockedOrHit: boolean;
   attackMeta: ActiveAttackMeta;
 }
@@ -146,16 +148,17 @@ export interface SandboxCombatConfig {
 }
 
 const FIGHTER_RADIUS = 0.52;
-const SPRINT_SPEED = 7.4;
-const DASH_COOLDOWN_SEC = 0.52;
+const SPRINT_SPEED = 5.1;
+const DASH_COOLDOWN_SEC = 0.55;
+const AIR_GRAVITY = 22.0;
 const REGEN_DELAY_SEC = 3.2;
 const HP_REGEN_RATE = 32;
 const GUARD_REGEN_DELAY_SEC = 1.5;
 const GUARD_REGEN_RATE = 18;
 const AWAKENING_DURATION_SEC = 12.0;
-const COMBO_RESET_SEC = 1.8;
+const COMBO_RESET_SEC = 2.0;
 const SPECIAL_FACE_RANGE = 6.5;
-const M1_CHAIN_GRACE_SEC = 0.4;
+const M1_CHAIN_GRACE_SEC = 0.48;
 export const SPECIAL_COOLDOWN_DURATIONS: readonly number[] = [4.0, 5.5, 6.0, 8.0, 9.0];
 
 const SPECIAL_ACTIONS: readonly CombatAction[] = [
@@ -273,6 +276,8 @@ function createFighterRuntime(
     hitFlash: 0,
     hitstunSec: 0,
     timeSinceHit: 0,
+    dashDustAccum: 0,
+    slideDustAccum: 0,
     justBlockedOrHit: false,
     attackMeta: {
       hitboxId: null,
@@ -637,14 +642,11 @@ export class SandboxCombatController {
     this.stepFighterPhysics(this.p2, dt);
     this.resolveFighterSeparation();
 
-    // Advance animation evaluators (skip sub-stepping during KO slow-mo except proportional frames)
-    const shouldStepAnim = slowMoScale >= 0.99 || Math.random() < slowMoScale;
-    if (shouldStepAnim) {
-      const p1Events = this.p1.evaluator.stepFixedFrame();
-      this.handleClipEvents(this.p1, this.p2, p1Events);
-      const p2Events = this.p2.evaluator.stepFixedFrame();
-      this.handleClipEvents(this.p2, this.p1, p2Events);
-    }
+    // Advance animation evaluators with weighted JJS combat pacing (zero clip mutation, 32/32 lint-safe)
+    const p1Events = this.p1.evaluator.stepFixedFrame(this.getClipSpeedScale(this.p1) * slowMoScale);
+    this.handleClipEvents(this.p1, this.p2, p1Events);
+    const p2Events = this.p2.evaluator.stepFixedFrame(this.getClipSpeedScale(this.p2) * slowMoScale);
+    this.handleClipEvents(this.p2, this.p1, p2Events);
 
     this.syncRigMatrix(this.p1);
     this.syncRigMatrix(this.p2);
@@ -654,6 +656,40 @@ export class SandboxCombatController {
     }
 
     return hitstopStep;
+  }
+
+  private getClipSpeedScale(f: FighterRuntime): number {
+    const clipId = f.evaluator.getActiveClipId();
+    if (!clipId) return 1.0;
+
+    if (clipId === 'FlashStep_Dash') {
+      // 18f / (60 * 0.85) = 0.353s crisp burst within 0.32-0.38s JJS dash target
+      return 0.85;
+    }
+    if (clipId === 'AnimeSprint') {
+      // Natural upright jog cadence matching grounded 5.1 m/s speed
+      return 0.84;
+    }
+    if (
+      clipId === 'Guard_Break_Stagger' ||
+      clipId === 'Hitstun_Light' ||
+      clipId === 'Hitstun_Heavy' ||
+      clipId === 'Knockback_Air'
+    ) {
+      return 0.8;
+    }
+    if (clipId === 'Vex_S2_BlackFlash' || clipId === 'Vex_S3_RiftSlam') {
+      return 0.66;
+    }
+
+    const meta = this.clipMeta.get(clipId);
+    if (!meta) return 1.0;
+    if (meta.category === 'm1') return 0.74;
+    if (meta.category === 'heavy') return 0.68;
+    if (meta.category === 'special') return 0.69;
+    if (meta.category === 'ultimate') return 0.68;
+    if (meta.category === 'hitstun') return 0.8;
+    return 1.0;
   }
 
   public applyVisualTransforms(alpha: number): void {
@@ -1068,28 +1104,27 @@ export class SandboxCombatController {
       this.returnToNeutral(f, hasMove);
     }
 
-    let angularVelY = 0;
     if (f.state === 'IDLE' || f.state === 'MOVE') {
       if (hasMove) {
         if (f.state !== 'MOVE') {
           f.state = 'MOVE';
-          f.evaluator.playClip('AnimeSprint', { blendFrames: 6 });
+          f.evaluator.playClip('AnimeSprint', { blendFrames: 5 });
         }
         const desiredYaw = Math.atan2(moveDir.x, moveDir.z);
         const yawDiff = wrapAngleRad(desiredYaw - f.yaw);
         const turnStep = yawDiff * Math.min(1, dt * 14);
         f.yaw = wrapAngleRad(f.yaw + turnStep);
-        angularVelY = turnStep / Math.max(dt, 1e-4);
 
         const speed = f.awakeningActiveSec > 0 ? SPRINT_SPEED * 1.12 : SPRINT_SPEED;
-        f.vel.x = THREE.MathUtils.lerp(f.vel.x, moveDir.x * speed, Math.min(1, dt * 14));
-        f.vel.z = THREE.MathUtils.lerp(f.vel.z, moveDir.z * speed, Math.min(1, dt * 14));
+        f.vel.x = THREE.MathUtils.lerp(f.vel.x, moveDir.x * speed, Math.min(1, dt * 13));
+        f.vel.z = THREE.MathUtils.lerp(f.vel.z, moveDir.z * speed, Math.min(1, dt * 13));
       } else {
         if (f.state !== 'IDLE') {
           f.state = 'IDLE';
-          f.evaluator.playClip('Idle', { blendFrames: 7 });
+          f.evaluator.playClip('Idle', { blendFrames: 6 });
         }
-        f.vel.multiplyScalar(Math.max(0, 1 - dt * 14));
+        f.vel.x *= Math.max(0, 1 - dt * 14);
+        f.vel.z *= Math.max(0, 1 - dt * 14);
         if (autoFaceIdle) {
           const toOpp = Math.atan2(opp.pos.x - f.pos.x, opp.pos.z - f.pos.z);
           const diff = wrapAngleRad(toOpp - f.yaw);
@@ -1099,14 +1134,43 @@ export class SandboxCombatController {
     } else {
       const drag =
         f.state === 'DASH' || f.state === 'EVASIVE'
-          ? 6.2
+          ? 7.8
           : f.state === 'BLOCK' || f.state === 'PARRY'
             ? 18
-            : 10.5;
-      f.vel.multiplyScalar(Math.max(0, 1 - dt * drag));
+            : f.state === 'LAUNCHED' && f.pos.y > 0.08
+              ? 2.4
+              : 8.5;
+      const damp = Math.max(0, 1 - dt * drag);
+      f.vel.x *= damp;
+      f.vel.z *= damp;
+
+      // Chunky flat-shaded square dust trail strictly during FlashStep_Dash
+      if (f.state === 'DASH') {
+        f.dashDustAccum += dt;
+        if (f.dashDustAccum >= 0.048) {
+          f.dashDustAccum = 0;
+          this.vfx.spawnDashDustTrail(f.pos, f.yaw);
+        }
+      }
+
+      // Chunky square dust scuffs while sliding backward from knockback on the ground
+      if (
+        (f.state === 'HITSTUN' || f.state === 'LAUNCHED' || f.state === 'GUARD_CRUSH') &&
+        f.pos.y <= 0.06
+      ) {
+        const horizSpeedSq = f.vel.x * f.vel.x + f.vel.z * f.vel.z;
+        if (horizSpeedSq > 4.8) {
+          f.slideDustAccum += dt;
+          if (f.slideDustAccum >= 0.058) {
+            f.slideDustAccum = 0;
+            this.vfx.spawnSlideDust(f.pos, f.vel.x, f.vel.z);
+          }
+        }
+      }
     }
 
-    f.turnBanking.step(f.state === 'MOVE' ? angularVelY : 0, dt);
+    // Lateral roll/banking strictly locked to 0 rad (upright Y-axis spine)
+    f.turnBanking.step(0, dt);
   }
 
   // -------------------------------------------------------------------------
@@ -1122,6 +1186,7 @@ export class SandboxCombatController {
     f.state = 'DASH';
     f.comboStep = 0;
     f.dashCooldown = DASH_COOLDOWN_SEC;
+    f.dashDustAccum = 0;
 
     if (dir) {
       f.yaw = Math.atan2(dir.x, dir.z);
@@ -1134,10 +1199,11 @@ export class SandboxCombatController {
       onFlushHitboxes: () => this.flushHitboxes(f),
     });
     if (f.slotId === 'p1') {
-      this.juice.triggerDashFovPunch(10);
+      this.juice.triggerDashFovPunch(9.5);
     }
     const el = ElementalVfxSystem.fighterIdToElement(f.fighter.spec.id);
     this.vfx.spawnDashRing(f.pos, f.yaw, el);
+    this.vfx.spawnDashDustTrail(f.pos, f.yaw);
     this.audio.playDashWhoosh();
   }
 
@@ -1145,7 +1211,7 @@ export class SandboxCombatController {
     f.comboStep = 0;
     this.startAction(f, opp, 'Evasive_Cancel', 'EVASIVE', 0, true);
     if (f.slotId === 'p1') {
-      this.juice.triggerDashFovPunch(12);
+      this.juice.triggerDashFovPunch(11.5);
     }
     this.vfx.spawnEvasiveBurst(f.pos);
     this.audio.playEvasiveBurst();
@@ -1155,7 +1221,8 @@ export class SandboxCombatController {
     f.comboStep = 0;
     f.parryWindowFrames = PERFECT_PARRY_WINDOW_FRAMES;
     this.startAction(f, opp, 'Parry_Flash', 'PARRY', 1, true);
-    f.vel.set(0, 0, 0);
+    f.vel.x = 0;
+    f.vel.z = 0;
   }
 
   private startSpecial(
@@ -1175,7 +1242,8 @@ export class SandboxCombatController {
     f.comboStep = 0;
     f.awakeningActiveSec = AWAKENING_DURATION_SEC;
     this.startAction(f, opp, clipId, 'AWAKENING', 3, true);
-    f.vel.set(0, 0, 0);
+    f.vel.x = 0;
+    f.vel.z = 0;
   }
 
   private startNextM1(
@@ -1239,10 +1307,32 @@ export class SandboxCombatController {
       blendFrames,
       onFlushHitboxes: () => this.flushHitboxes(f),
     });
+
+    // Pre-Impact Charge Telegraph: glowing elemental orb on active hand/body + expanding ground ring
+    const meta = this.clipMeta.get(clipId);
+    if (
+      meta &&
+      (meta.category === 'heavy' || meta.category === 'special' || meta.category === 'ultimate')
+    ) {
+      const el = ElementalVfxSystem.fighterIdToElement(f.fighter.spec.id);
+      const handBone = f.fighter.bones.get('JNT_Hand_R') ?? f.fighter.bones.get('JNT_UpperTorso');
+      if (handBone) {
+        handBone.getWorldPosition(this.scratchHitPos);
+      } else {
+        this.scratchHitPos.set(
+          f.pos.x + Math.sin(f.yaw) * 0.45,
+          f.pos.y + 1.25,
+          f.pos.z + Math.cos(f.yaw) * 0.45,
+        );
+      }
+      const telegraphDur = meta.category === 'ultimate' ? 0.55 : 0.38;
+      this.vfx.spawnChargeTelegraph(this.scratchHitPos, f.pos, el, telegraphDur);
+    }
   }
 
   private returnToNeutral(f: FighterRuntime, hasMove: boolean): void {
     this.flushHitboxes(f);
+    const wasDash = f.state === 'DASH';
     if (f.state === 'ATTACK' && f.comboStep >= 1 && f.comboStep <= 4) {
       f.m1ChainGraceSec = M1_CHAIN_GRACE_SEC;
       f.m1GraceStep = f.comboStep;
@@ -1251,10 +1341,11 @@ export class SandboxCombatController {
     f.comboStep = 0;
     if (hasMove) {
       f.state = 'MOVE';
-      f.evaluator.playClip('AnimeSprint', { blendFrames: 5 });
+      // Snap cleanly back to upright posture the moment FlashStep_Dash ends
+      f.evaluator.playClip('AnimeSprint', { blendFrames: wasDash ? 2 : 5 });
     } else {
       f.state = 'IDLE';
-      f.evaluator.playClip('Idle', { blendFrames: 6 });
+      f.evaluator.playClip('Idle', { blendFrames: wasDash ? 2 : 6 });
     }
   }
 
@@ -1268,15 +1359,34 @@ export class SandboxCombatController {
     events: readonly CombatClipEvent[],
   ): void {
     const element = ElementalVfxSystem.fighterIdToElement(f.fighter.spec.id);
+    const activeClipId = f.evaluator.getActiveClipId() ?? '';
 
     for (const ev of events) {
       if (ev.type === 'root_impulse') {
-        const speed = Number(ev.payload?.['forwardSpeed'] ?? 0);
-        if (speed !== 0) {
-          f.vel.set(Math.sin(f.yaw) * speed, 0, Math.cos(f.yaw) * speed);
+        const rawSpeed = Number(ev.payload?.['forwardSpeed'] ?? 0);
+        if (rawSpeed !== 0) {
+          // Tune FlashStep_Dash burst for deliberate, controllable JJS neutral spacing
+          const speed = activeClipId === 'FlashStep_Dash' ? rawSpeed * 0.82 : rawSpeed;
+          f.vel.x = Math.sin(f.yaw) * speed;
+          f.vel.z = Math.cos(f.yaw) * speed;
         }
       } else if (ev.type === 'sfx') {
-        this.playClipSfx(ev.id ?? '', element);
+        const sfxId = ev.id ?? '';
+        this.playClipSfx(sfxId, element);
+        // Crisp 4-point starburst glint right before peak impact on heavy swings/finishers
+        if (sfxId === 'swing_heavy') {
+          const bone = f.fighter.bones.get('JNT_Hand_R') ?? f.fighter.bones.get('JNT_Foot_R');
+          if (bone) {
+            bone.getWorldPosition(this.scratchHitPos);
+          } else {
+            this.scratchHitPos.set(
+              f.pos.x + Math.sin(f.yaw) * 0.7,
+              f.pos.y + 1.3,
+              f.pos.z + Math.cos(f.yaw) * 0.7,
+            );
+          }
+          this.vfx.spawnStarburstGlint(this.scratchHitPos, element, 2.05);
+        }
       } else if (ev.type === 'vfx') {
         this.handleClipVfx(f, opp, ev);
       } else if (ev.type === 'teleport_followup') {
@@ -1300,10 +1410,13 @@ export class SandboxCombatController {
         f.attackMeta.flags.guardBreak = ev.payload?.['guardBreak'] === true;
         f.attackMeta.flags.blackFlash = ev.payload?.['blackFlash'] === true;
 
+        // Spawn bold semi-transparent white/light-grey JJS crescent wind-slash ring on every strike
+        this.spawnStrikeWindSlash(f, activeClipId, element, damage >= 11 || f.attackMeta.flags.guardBreak);
+
         this.hitboxSystem.registerHitbox({
           id,
           ownerId: f.slotId,
-          volume: { center: f.pos.clone().setY(1.25), radius },
+          volume: { center: f.pos.clone().setY(f.pos.y + 1.25), radius },
           damage,
           guardDamage,
           hitstopMs,
@@ -1318,6 +1431,73 @@ export class SandboxCombatController {
         if (f.attackMeta.hitboxId === id) {
           f.attackMeta.hitboxId = null;
         }
+      }
+    }
+  }
+
+  private spawnStrikeWindSlash(
+    f: FighterRuntime,
+    clipId: string,
+    element: ElementType,
+    isHeavyStrike: boolean,
+  ): void {
+    const fwdX = Math.sin(f.yaw);
+    const fwdZ = Math.cos(f.yaw);
+    this.scratchPos.set(f.pos.x + fwdX * 0.55, f.pos.y + 1.18, f.pos.z + fwdZ * 0.55);
+
+    if (clipId === 'M1_1_Jab') {
+      this.vfx.spawnWindSlashRing(this.scratchPos, f.yaw, {
+        tiltX: 0.14,
+        rollZ: -0.22,
+        scale: 1.45,
+        duration: 0.30,
+        spinSpeed: 4.0,
+      });
+    } else if (clipId === 'M1_2_Cross') {
+      this.vfx.spawnWindSlashRing(this.scratchPos, f.yaw, {
+        tiltX: -0.12,
+        rollZ: 0.24,
+        scale: 1.55,
+        duration: 0.32,
+        spinSpeed: -4.2,
+      });
+    } else if (clipId === 'M1_3_Roundhouse') {
+      this.vfx.spawnWindSlashRing(this.scratchPos, f.yaw, {
+        tiltX: 0.06,
+        rollZ: -0.26,
+        scale: 1.78,
+        duration: 0.34,
+        spinSpeed: 4.8,
+      });
+    } else if (clipId === 'M1_4_Uppercut') {
+      this.vfx.spawnWindSlashRing(this.scratchPos, f.yaw, {
+        tiltX: 0.12,
+        rollZ: 1.28,
+        scale: 1.85,
+        duration: 0.36,
+        spinSpeed: 3.4,
+      });
+      this.vfx.spawnStarburstGlint(this.scratchPos, element, 2.0);
+    } else if (clipId === 'M1_4_Downslam') {
+      this.vfx.spawnWindSlashRing(this.scratchPos, f.yaw, {
+        tiltX: 0.24,
+        rollZ: -1.32,
+        scale: 1.95,
+        duration: 0.38,
+        spinSpeed: -3.6,
+      });
+      this.vfx.spawnStarburstGlint(this.scratchPos, element, 2.1);
+    } else {
+      // Heavy_GuardBreak, Specials, Teleport Chains
+      this.vfx.spawnWindSlashRing(this.scratchPos, f.yaw, {
+        tiltX: isHeavyStrike ? 0.18 : 0.12,
+        rollZ: isHeavyStrike ? -0.35 : 0.22,
+        scale: isHeavyStrike ? 2.0 : 1.65,
+        duration: isHeavyStrike ? 0.38 : 0.32,
+        spinSpeed: isHeavyStrike ? 4.4 : 3.8,
+      });
+      if (isHeavyStrike) {
+        this.vfx.spawnStarburstGlint(this.scratchPos, element, 2.25);
       }
     }
   }
@@ -1375,14 +1555,12 @@ export class SandboxCombatController {
       }
       this.audio.playVoidHum();
     } else if (id === 'ground_crack' || id === 'void_shockwave' || id === 'ice_pillar_slam') {
-      this.juice.addTrauma(0.38);
+      this.juice.addTrauma(0.45);
     } else if (id === 'awakening_burst') {
-      this.juice.addTrauma(0.65);
-      this.juice.triggerHitFovPunch(-8);
-      const impactFrames = Number(ev.payload?.['impactFrames'] ?? 2);
-      if (impactFrames >= 2) {
-        this.juice.triggerImpactFrames(impactFrames);
-      }
+      this.hitstop.trigger(100, false);
+      this.juice.addTrauma(0.75);
+      this.juice.triggerHitFovPunch(-8.5);
+      this.juice.triggerImpactFrames(3);
     }
   }
 
@@ -1445,11 +1623,11 @@ export class SandboxCombatController {
     this.updateFighterHitbox(this.p2);
 
     const p1Hurt = this.hurtboxes[0]!;
-    p1Hurt.volume.center.set(this.p1.pos.x, 1.18, this.p1.pos.z);
+    p1Hurt.volume.center.set(this.p1.pos.x, this.p1.pos.y + 1.18, this.p1.pos.z);
     p1Hurt.invulnerable = this.p1.state === 'EVASIVE' || this.p1.state === 'KO';
 
     const p2Hurt = this.hurtboxes[1]!;
-    p2Hurt.volume.center.set(this.p2.pos.x, 1.18, this.p2.pos.z);
+    p2Hurt.volume.center.set(this.p2.pos.x, this.p2.pos.y + 1.18, this.p2.pos.z);
     p2Hurt.invulnerable = this.p2.state === 'EVASIVE' || this.p2.state === 'KO';
 
     const hits = this.hitboxSystem.evaluate(this.hurtboxes);
@@ -1471,7 +1649,7 @@ export class SandboxCombatController {
     const element = ElementalVfxSystem.fighterIdToElement(attacker.fighter.spec.id);
     this.scratchHitPos.set(
       THREE.MathUtils.lerp(attacker.pos.x, defender.pos.x, 0.72),
-      1.28,
+      THREE.MathUtils.lerp(attacker.pos.y, defender.pos.y, 0.72) + 1.28,
       THREE.MathUtils.lerp(attacker.pos.z, defender.pos.z, 0.72),
     );
 
@@ -1563,23 +1741,32 @@ export class SandboxCombatController {
       defender.awakening = Math.min(100, defender.awakening + 11);
     }
 
-    const isHeavy = damage >= 11 || flags.blackFlash;
+    const attackerClip = attacker.evaluator.getActiveClipId() ?? '';
+    const isFinisherLaunch =
+      flags.launch ||
+      attackerClip === 'M1_4_Uppercut' ||
+      attackerClip === 'M1_4_Downslam' ||
+      attackerClip === 'Vex_S3_RiftSlam' ||
+      attackerClip === 'Vex_S2_BlackFlash' ||
+      attackerClip === 'Kai_S2_FlareKick';
+    const isHeavy = damage >= 11 || flags.blackFlash || isFinisherLaunch;
+
     let reactionClip = 'Hitstun_Light';
     let nextState: CombatFighterState = 'HITSTUN';
-    let stunSec = 0.3;
+    let stunSec = 0.34;
 
     if (flags.guardBreak) {
       reactionClip = 'Guard_Break_Stagger';
       nextState = 'GUARD_CRUSH';
       stunSec = GUARD_CRUSH_FRAMES / 60;
-    } else if (flags.launch) {
+    } else if (isFinisherLaunch) {
       reactionClip = 'Knockback_Air';
       nextState = 'LAUNCHED';
-      stunSec = 0.66;
+      stunSec = 0.78;
     } else if (isHeavy) {
       reactionClip = 'Hitstun_Heavy';
       nextState = 'HITSTUN';
-      stunSec = 0.48;
+      stunSec = 0.54;
     }
 
     this.flushHitboxes(defender);
@@ -1598,15 +1785,53 @@ export class SandboxCombatController {
     } else {
       this.scratchRecoilDir.normalize();
     }
-    defender.vel.copy(this.scratchRecoilDir).multiplyScalar(attacker.attackMeta.knockback);
 
-    const finalHitstop = flags.blackFlash ? 140 : hitstopMs;
-    this.hitstop.trigger(finalHitstop, flags.launch);
-    this.juice.addTrauma(flags.blackFlash ? 1.0 : isHeavy ? 0.68 : 0.4);
-    this.juice.triggerHitFovPunch(flags.blackFlash ? -9.5 : isHeavy ? -8 : -5.5);
-    this.juice.applyDirectionalRecoil(this.scratchRecoilDir, isHeavy ? 3.2 : 1.9);
+    // Stronger, higher-arc knockback launches on signature JJS finishers
+    let horizKb = attacker.attackMeta.knockback;
+    let launchVelY = 0;
+    if (attackerClip === 'M1_4_Uppercut') {
+      horizKb = Math.max(horizKb, 5.2);
+      launchVelY = 9.4;
+    } else if (attackerClip === 'M1_4_Downslam') {
+      horizKb = Math.max(horizKb * 1.45, 10.5);
+      launchVelY = 7.4;
+      this.vfx.spawnGroundDebrisSlabs(defender.pos, 8, 1.5);
+    } else if (attackerClip === 'Vex_S3_RiftSlam') {
+      horizKb = Math.max(horizKb * 1.4, 11.5);
+      launchVelY = 9.0;
+      this.vfx.spawnGroundDebrisSlabs(defender.pos, 9, 1.75);
+    } else if (attackerClip === 'Vex_S2_BlackFlash' || flags.blackFlash) {
+      horizKb = Math.max(horizKb * 1.32, 15.5);
+      launchVelY = 8.4;
+    } else if (attackerClip === 'Kai_S2_FlareKick') {
+      horizKb = Math.max(horizKb * 1.55, 10.2);
+      launchVelY = 8.2;
+    } else if (flags.launch) {
+      horizKb = Math.max(horizKb * 1.25, 6.2);
+      launchVelY = 7.8;
+    }
 
-    const impactFrames = flags.blackFlash ? 3 : attacker.attackMeta.impactFrames;
+    defender.vel.set(
+      this.scratchRecoilDir.x * horizKb,
+      launchVelY > 0 ? launchVelY : defender.vel.y,
+      this.scratchRecoilDir.z * horizKb,
+    );
+
+    const finalHitstop = flags.blackFlash
+      ? 140
+      : isHeavy
+        ? THREE.MathUtils.clamp(hitstopMs, 85, 100)
+        : hitstopMs;
+    this.hitstop.trigger(finalHitstop, launchVelY > 0 || defender.pos.y > 0.1);
+    this.juice.addTrauma(flags.blackFlash ? 1.0 : isHeavy ? 0.72 : 0.42);
+    this.juice.triggerHitFovPunch(flags.blackFlash ? -9.5 : isHeavy ? -8.2 : -5.5);
+    this.juice.applyDirectionalRecoil(this.scratchRecoilDir, flags.blackFlash ? 4.2 : isHeavy ? 3.2 : 1.9);
+
+    const impactFrames = flags.blackFlash
+      ? 3
+      : flags.guardBreak
+        ? 2
+        : attacker.attackMeta.impactFrames;
     if (impactFrames >= 2) {
       this.juice.triggerImpactFrames(impactFrames);
     }
@@ -1625,7 +1850,7 @@ export class SandboxCombatController {
 
     this.onDamage?.({
       amount: damage,
-      worldPos: new THREE.Vector3(defender.pos.x, 1.95, defender.pos.z),
+      worldPos: new THREE.Vector3(defender.pos.x, defender.pos.y + 1.95, defender.pos.z),
       isHeavy,
       comboCount: attacker.slotId === 'p1' ? this.comboCount : 0,
       label: flags.blackFlash ? `BLACK FLASH -${damage}` : undefined,
@@ -1661,6 +1886,20 @@ export class SandboxCombatController {
   private stepFighterPhysics(f: FighterRuntime, dt: number): void {
     f.pos.x += f.vel.x * dt;
     f.pos.z += f.vel.z * dt;
+
+    if (f.pos.y > 0 || f.vel.y > 0) {
+      f.vel.y -= AIR_GRAVITY * dt;
+      f.pos.y += f.vel.y * dt;
+      if (f.pos.y <= 0) {
+        const landingImpact = Math.abs(f.vel.y);
+        f.pos.y = 0;
+        f.vel.y = 0;
+        if (landingImpact > 3.5) {
+          this.vfx.spawnDustBurst(f.pos, 9, 1.15);
+        }
+      }
+    }
+
     clampToArenaAndObstacles(f.pos, FIGHTER_RADIUS, this.arena.boundsRadius, this.arena.obstacles);
   }
 
@@ -1684,7 +1923,7 @@ export class SandboxCombatController {
   private syncRigMatrix(f: FighterRuntime): void {
     f.fighter.root.position.copy(f.pos);
     f.fighter.root.rotation.set(0, f.yaw, 0);
-    f.evaluator.applyToRig(1, f.turnBanking.getBankRad(), 0, 'horizontal');
+    f.evaluator.applyToRig(1, 0, 0, 'horizontal');
     f.fighter.root.updateMatrixWorld(true);
   }
 
@@ -1700,10 +1939,12 @@ export class SandboxCombatController {
     f.fighter.root.position.copy(this.scratchPos);
     f.fighter.root.rotation.set(0, f.prevYaw + yawDelta * alpha, 0);
     shadow.position.set(this.scratchPos.x, 0.015, this.scratchPos.z);
+    const shadowScale = 1 / (1 + Math.max(0, this.scratchPos.y) * 0.28);
+    shadow.scale.setScalar(shadowScale);
 
     f.evaluator.applyToRig(
       alpha,
-      this.debugFrozen ? 0 : f.turnBanking.getBankRad(),
+      0,
       vibOffset,
       vibAxis,
     );

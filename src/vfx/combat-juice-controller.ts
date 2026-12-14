@@ -23,6 +23,7 @@ export class CombatJuiceController {
   private speedLineIntensity = 0;
   private impactFramesRemaining = 0;
   private impactFramesTotal = 0;
+  private impactFrameTimerSec = 0;
 
   private readonly recoilPos = new THREE.Vector3();
   private readonly recoilVel = new THREE.Vector3();
@@ -48,6 +49,7 @@ export class CombatJuiceController {
   public triggerImpactFrames(frameCount = 3): void {
     this.impactFramesTotal = Math.min(Math.max(frameCount, 2), 3);
     this.impactFramesRemaining = this.impactFramesTotal;
+    this.impactFrameTimerSec = 0;
   }
 
   public step(dtSec: number): CombatJuiceState {
@@ -69,7 +71,14 @@ export class CombatJuiceController {
         this.impactFramesRemaining === this.impactFramesTotal
           ? 'INVERT_FRAME_0'
           : 'MONOCHROME_FRAME_1_2';
-      this.impactFramesRemaining--;
+
+      // Canonical 60Hz frame hold (~20ms per impact frame => 2-3 frames = 40-60ms inside peak hitstop)
+      const frameHoldSec = 1 / 50;
+      this.impactFrameTimerSec += Math.max(dtSec, 1 / 60);
+      while (this.impactFrameTimerSec >= frameHoldSec && this.impactFramesRemaining > 0) {
+        this.impactFrameTimerSec -= frameHoldSec;
+        this.impactFramesRemaining--;
+      }
     }
 
     const shakeMag = this.trauma * this.trauma * 0.045;

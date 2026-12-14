@@ -21,24 +21,24 @@ export const FLASH_STEP_DASH_CLIP: CombatAnimationClip = {
     JNT_LowerTorso: [
       { frame: 0, rotDeg: [14, -12, 0], easing: 'animeSnap' },
       { frame: 3, rotDeg: [18, -16, 0], easing: 'linear' },
-      { frame: 11, rotDeg: [12, -12, 0], easing: 'heavyRecoil' },
-      { frame: 17, rotDeg: [4, -12, 0], easing: 'linear' },
+      { frame: 11, rotDeg: [10, -10, 0], easing: 'heavyRecoil' },
+      { frame: 17, rotDeg: [0, 0, 0], easing: 'linear' },
     ],
     JNT_UpperTorso: [
       { frame: 0, rotDeg: [18, -10, 0], easing: 'animeSnap' },
       { frame: 3, rotDeg: [24, -14, 0], easing: 'linear' },
-      { frame: 11, rotDeg: [14, -10, 0], easing: 'heavyRecoil' },
-      { frame: 17, rotDeg: [6, -10, 0], easing: 'linear' },
+      { frame: 11, rotDeg: [12, -8, 0], easing: 'heavyRecoil' },
+      { frame: 17, rotDeg: [0, 0, 0], easing: 'linear' },
     ],
     JNT_Neck: [
       { frame: 0, rotDeg: [-14, 10, 0], easing: 'animeSnap' },
       { frame: 3, rotDeg: [-18, 14, 0], easing: 'linear' },
-      { frame: 17, rotDeg: [-4, 10, 0], easing: 'linear' },
+      { frame: 17, rotDeg: [0, 0, 0], easing: 'linear' },
     ],
     JNT_Head: [
       { frame: 0, rotDeg: [-14, 12, 0], easing: 'animeSnap' },
       { frame: 3, rotDeg: [-18, 16, 0], easing: 'linear' },
-      { frame: 17, rotDeg: [-4, 12, 0], easing: 'linear' },
+      { frame: 17, rotDeg: [0, 0, 0], easing: 'linear' },
     ],
     // Both arms swept sleekly behind torso during high-speed burst
     JNT_UpperArm_L: [

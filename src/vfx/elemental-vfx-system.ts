@@ -10,20 +10,21 @@ export interface AuraTarget {
   active: boolean;
 }
 
-const MAX_PARTICLES = 256;
-const MAX_RINGS = 16;
-const MAX_SLASHES = 10;
+const MAX_PARTICLES = 320;
+const MAX_RINGS = 28;
+const MAX_SLASHES = 24;
 const MAX_CRACKS = 8;
 const MAX_PILLARS = 4;
 const MAX_AFTERIMAGES = 12;
+const MAX_DEBRIS_SLABS = 48;
 
 // ---------------------------------------------------------------------------
-// 1. Instanced Particle / Spark / Shard / Lightning Shader (1 Draw Call)
+// 1. Instanced Particle / Spark / Shard / Lightning / Chunky Square Dust Shader
 //    Zero `discard`, Premultiplied Alpha CustomBlending, allowOverride = false
 // ---------------------------------------------------------------------------
 const PARTICLE_VERT = /* glsl */ `
 in vec4 aColor;
-in vec4 aParams; // x: mode (0=spark, 1=shard, 2=lightning, 3=dust), y: progress, z: seed, w: opacity
+in vec4 aParams; // x: mode (0=spark, 1=shard, 2=lightning, 3=square dust), y: progress, z: seed, w: opacity
 
 out vec2 vUv;
 out vec4 vColor;
@@ -56,7 +57,6 @@ void main() {
   float opacity = vParams.w;
 
   vec2 p = vUv * 2.0 - 1.0;
-  float r = length(p);
   vec4 n = texture(uNoiseTex, vUv * 1.3 + vec2(seed, progress * 0.8));
 
   float alpha = 0.0;
@@ -81,35 +81,41 @@ void main() {
   } else if (mode < 2.5) {
     // 2: Black Flash / Void Jagged Lightning (Premultiplied ink-black core + overbright crimson rim)
     float jag = (n.g - 0.5) * 0.55 + (n.r - 0.5) * 0.25;
-    float boltDist = abs(p.x + jag * (1.0 - abs(p.y) * 0.6));
-    float endTaper = smoothstep(1.0, 0.15, abs(p.y));
-    float rimMask = smoothstep(0.46 * endTaper, 0.12 * endTaper, boltDist) * endTaper;
-    float coreMask = smoothstep(0.18 * endTaper, 0.04 * endTaper, boltDist) * endTaper;
+    float boltDist = abs(p.x + jag * (1.0 - abs(p.y) * 0.65));
+    float endTaper = smoothstep(1.0, 0.08, abs(p.y));
+    float rimMask = smoothstep(0.50 * endTaper, 0.10 * endTaper, boltDist) * endTaper;
+    float coreMask = smoothstep(0.20 * endTaper, 0.04 * endTaper, boltDist) * endTaper;
     float finalRim = rimMask * opacity;
     float finalCore = coreMask * opacity;
-    // Ink-black core has high alpha & near-zero RGB; crimson rim is additive (low alpha, bright RGB)
-    rgb = mix(vColor.rgb * 1.9, vec3(0.02, 0.01, 0.03), finalCore) * finalRim;
-    outAlpha = clamp(finalCore * 0.94 + finalRim * 0.12, 0.0, 1.0);
+    // Ink-black core masks background (high alpha, near-0 RGB); crimson rim is blazing additive
+    rgb = mix(vColor.rgb * 2.15, vec3(0.015, 0.005, 0.02), finalCore) * finalRim;
+    outAlpha = clamp(finalCore * 0.95 + finalRim * 0.14, 0.0, 1.0);
     alpha = finalRim;
   } else {
-    // 3: Soft cel ground dust puff
-    float puff = smoothstep(0.95, 0.22, r + (n.r - 0.5) * 0.35);
-    float cel = step(0.32, puff) * 0.75 + step(0.65, puff) * 0.25;
-    alpha = cel * opacity * 0.7;
-    rgb = vColor.rgb * alpha;
+    // 3: Chunky flat-shaded square/blocky cel dust particle (JJS low-poly aesthetic, zero discard)
+    float boxDist = max(abs(p.x), abs(p.y));
+    float mask = smoothstep(0.98, 0.84, boxDist);
+    // Crisp 2-tone cel top-lit bevel + dark outline rim inside the square
+    float topLit = step(-0.08, p.y - p.x * 0.25);
+    float border = smoothstep(0.68, 0.84, boxDist);
+    vec3 litCol = mix(vColor.rgb * 0.74, min(vColor.rgb * 1.08, vec3(1.0)), topLit);
+    vec3 finalDust = mix(litCol, vColor.rgb * 0.36, border * 0.55);
+    alpha = mask * opacity * 0.88;
+    rgb = finalDust * alpha;
     outAlpha = alpha;
   }
 
   // Premultiplied output (mode 2 & 3 already premultiplied)
   vec3 premulRgb = (mode < 1.5) ? (rgb * alpha) : rgb;
   gColor = vec4(premulRgb, clamp(outAlpha, 0.0, 1.0));
-  float vfxId = step(0.16, alpha) * 0.98;
+  float vfxId = step(0.06, max(alpha, outAlpha)) * 0.98;
   gMeta = vec4(0.5, 0.5, vfxId, 0.0);
 }
 `;
 
 // ---------------------------------------------------------------------------
-// 2. Shockwave Ring / Burst / Black Flash Core Shader (Zero discard)
+// 2. Shockwave Ring / Burst / Black Flash Core / Charge Orb / Starburst Glint Shader
+//    Zero `discard`
 // ---------------------------------------------------------------------------
 const RING_VERT = /* glsl */ `
 out vec2 vUv;
@@ -128,7 +134,9 @@ uniform vec3 uRimColor;
 uniform float uProgress;
 uniform float uOpacity;
 uniform float uSeed;
-uniform float uStyle; // 0=impact burst, 1=ring wave, 2=black flash core, 3=parry star, 4=aura ring
+// uStyle: 0=impact burst, 1=ring wave, 2=black flash core, 3=parry star, 4=aura ring,
+//         5=charge telegraph orb, 6=4-point starburst glint
+uniform float uStyle;
 
 in vec2 vUv;
 
@@ -155,33 +163,36 @@ void main() {
     float intensity = clamp((ringMask * 0.9 + core * 1.15) * (1.0 - uProgress) * uOpacity, 0.0, 1.0);
     vec3 col = mix(uRimColor, uCoreColor, clamp(core + n.a * 0.25, 0.0, 1.0));
     premulRgb = col * intensity * 1.4;
-    outAlpha = intensity;
+    outAlpha = intensity * 0.82;
     vis = intensity;
   } else if (uStyle < 1.5) {
-    // 1: Crisp expanding shockwave / frost / evasive ring
+    // 1: Crisp expanding shockwave / wind-cone / frost / evasive ring
     float ringC = mix(0.2, 0.88, uProgress);
-    float ringW = mix(0.18, 0.05, uProgress);
+    float ringW = mix(0.20, 0.055, uProgress);
     float jag = (n.g - 0.5) * 0.09;
     float ringMask = smoothstep(ringW, ringW * 0.15, abs(r - ringC + jag));
-    float innerGlow = smoothstep(ringC, ringC - 0.22, r) * (1.0 - uProgress) * 0.28;
-    float intensity = clamp((ringMask + innerGlow) * (1.0 - uProgress * 0.85) * uOpacity, 0.0, 1.0);
-    vec3 col = mix(uRimColor, uCoreColor, ringMask * 0.7);
-    premulRgb = col * intensity * 1.45;
-    outAlpha = intensity * 0.72;
+    float innerGlow = smoothstep(ringC, ringC - 0.26, r) * (1.0 - uProgress) * 0.34;
+    float intensity = clamp((ringMask + innerGlow) * (1.0 - uProgress * 0.82) * uOpacity, 0.0, 1.0);
+    vec3 col = mix(uRimColor, uCoreColor, ringMask * 0.72);
+    premulRgb = col * intensity * 1.38;
+    outAlpha = intensity * 0.65;
     vis = intensity;
   } else if (uStyle < 2.5) {
-    // 2: Signature Vex BLACK FLASH (Premultiplied ink-black center + blazing crimson corona)
-    float jag = mix(0.72, 1.32, n.g * 0.7 + n.r * 0.3);
-    float star = min(abs(p.x) + abs(p.y) * 0.28, abs(p.y) + abs(p.x) * 0.28);
-    float crossFlare = smoothstep(0.45 * (1.0 - uProgress * 0.5), 0.02, star) * (1.0 - r * 0.7);
-    float rimMask = smoothstep(0.86, 0.22, r * jag) * (1.0 - uProgress * 0.75);
-    float blackCore = smoothstep(0.44 * (1.0 - uProgress * 0.45), 0.14, r * jag);
-    float ringPulse = smoothstep(0.12, 0.02, abs(r - mix(0.28, 0.92, uProgress)));
-    float intensity = clamp((rimMask + crossFlare + ringPulse) * uOpacity, 0.0, 1.0);
-    vec3 rimRgb = mix(uRimColor, uCoreColor, clamp(crossFlare + ringPulse, 0.0, 1.0)) * 2.1;
-    // Ink-black core masks background (high alpha, near-0 RGB); crimson corona is pure additive!
-    premulRgb = mix(rimRgb * intensity, vec3(0.02, 0.005, 0.02), blackCore * uOpacity);
-    outAlpha = clamp(blackCore * uOpacity * 0.95 + intensity * 0.1, 0.0, 1.0);
+    // 2: Massive Vex BLACK FLASH splash core (jagged ink-black center + thick blazing crimson rim)
+    float jag = mix(0.62, 1.38, n.g * 0.68 + n.r * 0.32);
+    float star = min(abs(p.x) + abs(p.y) * 0.22, abs(p.y) + abs(p.x) * 0.22);
+    float diagP = abs(p.x + p.y) * 0.7071;
+    float diagN = abs(p.x - p.y) * 0.7071;
+    float diagStar = min(diagP + diagN * 0.24, diagN + diagP * 0.24);
+    float crossFlare = smoothstep(0.46 * (1.0 - uProgress * 0.42), 0.02, min(star, diagStar * 1.15)) * (1.0 - r * 0.55);
+    float rimMask = smoothstep(0.95, 0.26, r * jag) * (1.0 - uProgress * 0.72);
+    float blackCore = smoothstep(0.56 * (1.0 - uProgress * 0.40), 0.18, r * jag);
+    float ringPulse = smoothstep(0.14, 0.02, abs(r - mix(0.32, 0.94, uProgress)));
+    float intensity = clamp((rimMask * 1.15 + crossFlare + ringPulse) * uOpacity, 0.0, 1.0);
+    vec3 rimRgb = mix(uRimColor, uCoreColor, clamp(crossFlare + ringPulse * 0.8, 0.0, 1.0)) * 2.35;
+    // Ink-black jagged splash masks background; thick crimson corona blazes additively around it
+    premulRgb = mix(rimRgb * intensity, vec3(0.012, 0.004, 0.015), blackCore * uOpacity);
+    outAlpha = clamp(blackCore * uOpacity * 0.97 + intensity * 0.14, 0.0, 1.0);
     vis = max(intensity, blackCore * uOpacity);
   } else if (uStyle < 3.5) {
     // 3: 4-Frame Perfect Parry bright cross star + crisp ring
@@ -193,7 +204,7 @@ void main() {
     premulRgb = col * intensity * 1.8;
     outAlpha = intensity * 0.55;
     vis = intensity;
-  } else {
+  } else if (uStyle < 4.5) {
     // 4: Continuous Awakening / Domain Aura Ring (uProgress used as elapsed time)
     float pulse = 0.5 + 0.5 * sin(uProgress * 7.5 + uSeed);
     float ringDist = abs(r - (0.72 + pulse * 0.06));
@@ -204,16 +215,37 @@ void main() {
     premulRgb = col * intensity * 1.4;
     outAlpha = intensity * 0.5;
     vis = intensity;
+  } else if (uStyle < 5.5) {
+    // 5: Pre-Impact Elemental Charge Orb (glowing cel core + inward-gathering halo)
+    float orbCore = smoothstep(0.42, 0.14, r + (n.r - 0.5) * 0.12);
+    float haloRing = smoothstep(0.15, 0.02, abs(r - mix(0.88, 0.32, uProgress)));
+    float haloFill = smoothstep(0.78, 0.25, r) * 0.45;
+    float pulse = 0.85 + 0.15 * sin(uProgress * 28.0);
+    float intensity = clamp((orbCore * 1.1 + haloRing + haloFill) * pulse * uOpacity, 0.0, 1.0);
+    vec3 col = mix(uRimColor, uCoreColor, clamp(orbCore * 0.9 + haloRing * 0.4, 0.0, 1.0));
+    premulRgb = col * intensity * 1.65;
+    outAlpha = intensity * 0.62;
+    vis = intensity;
+  } else {
+    // 6: Crisp 4-Point Anime Starburst Glint (razor-sharp diamond flare before peak impact)
+    float spikeH = smoothstep(0.14 * (1.0 - abs(p.x) * 0.85), 0.008, abs(p.y)) * smoothstep(0.98, 0.04, abs(p.x));
+    float spikeV = smoothstep(0.14 * (1.0 - abs(p.y) * 0.85), 0.008, abs(p.x)) * smoothstep(0.98, 0.04, abs(p.y));
+    float coreDiamond = smoothstep(0.28, 0.04, abs(p.x) + abs(p.y));
+    float intensity = clamp((spikeH + spikeV + coreDiamond * 1.15) * (1.0 - uProgress * 0.65) * uOpacity, 0.0, 1.0);
+    vec3 col = mix(uRimColor, uCoreColor, clamp(coreDiamond + (spikeH + spikeV) * 0.55, 0.0, 1.0));
+    premulRgb = col * intensity * 2.1;
+    outAlpha = intensity * 0.42;
+    vis = intensity;
   }
 
   gColor = vec4(premulRgb, clamp(outAlpha, 0.0, 1.0));
-  float vfxId = step(0.18, vis) * 0.98;
+  float vfxId = step(0.06, vis) * 0.98;
   gMeta = vec4(0.5, 0.5, vfxId, 0.0);
 }
 `;
 
 // ---------------------------------------------------------------------------
-// 3. Curved Slash Arc Shader (Zero discard, stepped cel-noise scroll)
+// 3. Curved Slash Arc & Wide Crescent Wind-Slash Ring Shader (Zero discard)
 // ---------------------------------------------------------------------------
 const SLASH_VERT = /* glsl */ `
 out vec2 vUv;
@@ -232,6 +264,7 @@ uniform vec3 uRimColor;
 uniform float uProgress;
 uniform float uOpacity;
 uniform float uDarkCore;
+uniform float uWindMode; // 0=elemental energy slash, 1=wide JJS white/grey crescent wind-slash ring
 
 in vec2 vUv;
 
@@ -240,6 +273,27 @@ layout(location = 1) out vec4 gMeta;
 
 void main() {
   // vUv.x = along arc (0..1), vUv.y = across ribbon width (0..1)
+  if (uWindMode > 0.5) {
+    // Wide JJS semi-transparent white/light-grey crescent wind-slash ring
+    float arcTaper = sin(vUv.x * 3.14159265);
+    float sweepIn = smoothstep(0.0, 0.14, uProgress);
+    float sweepTail = clamp(uProgress * 1.05 - 0.18, 0.0, 0.92);
+    float alongMask = smoothstep(sweepTail, sweepTail + 0.24, vUv.x) * smoothstep(0.0, 0.12, arcTaper);
+
+    vec4 n = texture(uNoiseTex, vec2(vUv.x * 2.2 - uProgress * 0.9, vUv.y * 1.3));
+    // Crisp bright outer crescent blade + translucent cel wind trail behind it
+    float outerBlade = smoothstep(0.62, 0.92, vUv.y) * smoothstep(1.0, 0.93, vUv.y);
+    float bodyBand = smoothstep(0.06, 0.42, vUv.y) * smoothstep(0.99, 0.72, vUv.y);
+    float celStreak = step(0.32, n.a * 0.55 + bodyBand * 0.68) * 0.62 + outerBlade * 0.95;
+
+    float fade = (1.0 - smoothstep(0.35, 1.0, uProgress)) * sweepIn;
+    float alpha = clamp(alongMask * celStreak * fade * uOpacity * 0.82, 0.0, 0.92);
+    vec3 col = mix(uRimColor, uCoreColor, clamp(outerBlade * 1.15 + vUv.y * 0.35, 0.0, 1.0));
+    gColor = vec4(col * alpha * 1.25, alpha * 0.72);
+    gMeta = vec4(0.5, 0.5, step(0.05, alpha) * 0.98, 0.0);
+    return;
+  }
+
   float sweepHead = clamp(uProgress * 1.55, 0.0, 1.25);
   float sweepTail = clamp(uProgress * 1.55 - 0.68, -0.1, 1.0);
   float alongMask = smoothstep(sweepTail, sweepTail + 0.18, vUv.x) *
@@ -258,7 +312,7 @@ void main() {
   float outAlpha = clamp(darkMask * 0.9 + intensity * 0.45, 0.0, 1.0);
 
   gColor = vec4(premulRgb, outAlpha);
-  float vfxId = step(0.16, intensity) * 0.98;
+  float vfxId = step(0.06, max(intensity, outAlpha)) * 0.98;
   gMeta = vec4(0.5, 0.5, vfxId, 0.0);
 }
 `;
@@ -295,7 +349,7 @@ void main() {
   vec3 col = mix(uCrackColor, uGlowColor * 1.5, glowFade * 0.75);
 
   gColor = vec4(col * alpha, alpha * 0.92);
-  float vfxId = step(0.18, alpha) * 0.98;
+  float vfxId = step(0.08, alpha) * 0.98;
   gMeta = vec4(0.5, 0.5, vfxId, 0.0);
 }
 `;
@@ -330,21 +384,95 @@ void main() {
     float alpha = flame * (1.0 - uProgress * 0.85) * uOpacity;
     vec3 col = mix(uRimColor, uCoreColor, inner) * 1.5;
     gColor = vec4(col * alpha, alpha * 0.65);
-    gMeta = vec4(0.5, 0.5, step(0.18, alpha) * 0.98, 0.0);
+    gMeta = vec4(0.5, 0.5, step(0.08, alpha) * 0.98, 0.0);
   } else if (uMode < 1.5) {
     // Ice crystal pillar (Sora)
     float band = step(0.45, n.b) * 0.35 + 0.65;
     float alpha = (1.0 - smoothstep(0.7, 1.0, uProgress)) * uOpacity;
     vec3 col = mix(uRimColor, uCoreColor, band) * 1.25;
     gColor = vec4(col * alpha, alpha * 0.92);
-    gMeta = vec4(0.5, 0.5, step(0.18, alpha) * 0.98, 0.0);
+    gMeta = vec4(0.5, 0.5, step(0.08, alpha) * 0.98, 0.0);
   } else {
     // Translucent elemental afterimage silhouette
     float alpha = (1.0 - uProgress) * uOpacity * 0.72;
     vec3 col = mix(uRimColor, uCoreColor, 0.35 + n.a * 0.25) * 1.3;
     gColor = vec4(col * alpha, alpha * 0.55);
-    gMeta = vec4(0.5, 0.5, step(0.16, alpha) * 0.98, 0.0);
+    gMeta = vec4(0.5, 0.5, step(0.08, alpha) * 0.98, 0.0);
   }
+}
+`;
+
+// ---------------------------------------------------------------------------
+// 6. Pooled 3D Blocky Ground Debris Slabs (Opaque Cel-Shaded MRT, toNonIndexed)
+//    Zero dFdx/dFdy, crisp 1px ink outline via unique per-slab objectId
+// ---------------------------------------------------------------------------
+const DEBRIS_VERT = /* glsl */ `
+in vec4 aSlabColor;
+in float aSlabId;
+
+out vec3 vWorldNormal;
+out vec3 vViewNormal;
+out vec3 vBaseColor;
+out float vObjId;
+
+void main() {
+  mat3 instMat3 = mat3(instanceMatrix);
+  vec3 worldN = normalize(mat3(modelMatrix) * instMat3 * normal);
+  vWorldNormal = worldN;
+  vViewNormal = normalize(normalMatrix * instMat3 * normal);
+  vBaseColor = aSlabColor.rgb;
+  vObjId = aSlabId;
+  gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+}
+`;
+
+const DEBRIS_FRAG = /* glsl */ `
+precision highp float;
+
+uniform vec3 uLightDir;
+
+in vec3 vWorldNormal;
+in vec3 vViewNormal;
+in vec3 vBaseColor;
+in float vObjId;
+
+layout(location = 0) out vec4 gColor;
+layout(location = 1) out vec4 gMeta;
+
+vec2 encodeOctahedral(vec3 n) {
+  n /= (abs(n.x) + abs(n.y) + abs(n.z) + 1e-6);
+  vec2 oct = n.xy;
+  if (n.z < 0.0) {
+    oct = (1.0 - abs(oct.yx)) * vec2(oct.x >= 0.0 ? 1.0 : -1.0, oct.y >= 0.0 ? 1.0 : -1.0);
+  }
+  return oct * 0.5 + 0.5;
+}
+
+vec3 linearToSrgb(vec3 c) {
+  vec3 clamped = max(c, vec3(0.0));
+  return mix(
+    clamped * 12.92,
+    1.055 * pow(clamped, vec3(1.0 / 2.4)) - 0.055,
+    step(vec3(0.0031308), clamped)
+  );
+}
+
+void main() {
+  vec3 worldN = normalize(vWorldNormal);
+  vec3 viewN = normalize(vViewNormal);
+  float ndotl = dot(worldN, normalize(uLightDir));
+  vec3 shadowCol = vBaseColor * vec3(0.52, 0.54, 0.62);
+  vec3 highlightCol = min(vBaseColor * 1.24, vec3(0.95));
+
+  vec3 shaded = shadowCol;
+  if (ndotl > 0.52) {
+    shaded = highlightCol;
+  } else if (ndotl > 0.04) {
+    shaded = vBaseColor;
+  }
+
+  gColor = vec4(linearToSrgb(shaded), 0.0);
+  gMeta = vec4(encodeOctahedral(viewN), clamp(vObjId / 255.0, 0.0, 0.90), 0.0);
 }
 `;
 
@@ -417,6 +545,22 @@ interface AfterimageSlot {
   duration: number;
 }
 
+interface DebrisSlabSlot {
+  active: boolean;
+  age: number;
+  settleDuration: number;
+  sinkDuration: number;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  rot: THREE.Euler;
+  rotVel: THREE.Vector3;
+  scale: THREE.Vector3;
+  color: THREE.Color;
+  restY: number;
+  settled: boolean;
+  objectId: number;
+}
+
 interface ElementPalette {
   core: number;
   rim: number;
@@ -431,16 +575,16 @@ const ELEMENT_PALETTES: Record<ElementType, ElementPalette> = {
 };
 
 function createCurvedSlashGeometry(): THREE.BufferGeometry {
-  // 14 segments x 2 tris = 28 tris per side (56 tris with inner/outer curve)
-  const segments = 14;
+  // 16 segments x 2 tris = 32 tris wide anime crescent ribbon wrapping strikes
+  const segments = 16;
   const positions: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
 
-  const arcSpan = Math.PI * 1.15;
+  const arcSpan = Math.PI * 1.38;
   const startAngle = -arcSpan * 0.5;
-  const innerR = 0.62;
-  const outerR = 1.25;
+  const innerR = 0.56;
+  const outerR = 1.32;
 
   for (let i = 0; i <= segments; i++) {
     const t = i / segments;
@@ -448,7 +592,7 @@ function createCurvedSlashGeometry(): THREE.BufferGeometry {
     const c = Math.cos(ang);
     const s = Math.sin(ang);
     const taper = Math.sin(t * Math.PI);
-    const rIn = THREE.MathUtils.lerp(outerR - 0.1, innerR, taper);
+    const rIn = THREE.MathUtils.lerp(outerR - 0.08, innerR, taper);
 
     positions.push(s * rIn, 0, c * rIn);
     uvs.push(t, 0);
@@ -549,11 +693,23 @@ export class ElementalVfxSystem {
   private auraClock = 0;
   private auraParticleAccum = 0;
 
+  // 8. Pooled 3D Blocky Ground Debris Slabs (1 InstancedMesh draw call, toNonIndexed flat cel)
+  private readonly debrisGeom: THREE.BufferGeometry;
+  private readonly debrisMat: THREE.ShaderMaterial;
+  private readonly debrisMesh: THREE.InstancedMesh;
+  private readonly debrisColors: Float32Array;
+  private readonly debrisIds: Float32Array;
+  private readonly debrisColorAttr: THREE.InstancedBufferAttribute;
+  private readonly debrisIdAttr: THREE.InstancedBufferAttribute;
+  private readonly debrisSlabs: DebrisSlabSlot[] = [];
+  private debrisCursor = 0;
+
   private readonly quadGeom: THREE.PlaneGeometry;
   private readonly dummyObj = new THREE.Object3D();
   private readonly scratchQuat = new THREE.Quaternion();
   private readonly scratchEuler = new THREE.Euler();
   private readonly scratchPos = new THREE.Vector3();
+  private readonly scratchPosB = new THREE.Vector3();
 
   constructor(scene: THREE.Scene, noiseTexture: THREE.DataTexture) {
     this.scene = scene;
@@ -603,7 +759,7 @@ export class ElementalVfxSystem {
       });
     }
 
-    // --- 2. Shockwave Rings / Bursts / Black Flash / Parry ---
+    // --- 2. Shockwave Rings / Bursts / Black Flash / Parry / Charge Orb / Starburst ---
     for (let i = 0; i < MAX_RINGS; i++) {
       const mat = createVfxMaterial(RING_VERT, RING_FRAG, {
         uNoiseTex: { value: noiseTexture },
@@ -630,7 +786,7 @@ export class ElementalVfxSystem {
       });
     }
 
-    // --- 3. Curved Slash Arcs ---
+    // --- 3. Curved Slash Arcs & Wide Crescent Wind-Slash Rings ---
     this.slashGeom = createCurvedSlashGeometry();
     for (let i = 0; i < MAX_SLASHES; i++) {
       const mat = createVfxMaterial(SLASH_VERT, SLASH_FRAG, {
@@ -640,6 +796,7 @@ export class ElementalVfxSystem {
         uProgress: { value: 0 },
         uOpacity: { value: 0 },
         uDarkCore: { value: 0 },
+        uWindMode: { value: 0 },
       });
       const mesh = new THREE.Mesh(this.slashGeom, mat);
       mesh.visible = false;
@@ -766,6 +923,57 @@ export class ElementalVfxSystem {
       this.scene.add(mesh);
       this.auraRings.set(id, { mesh, mat });
     }
+
+    // --- 8. Pooled 3D Blocky Ground Debris Slabs (toNonIndexed flat cel normals) ---
+    const rawSlab = new THREE.BoxGeometry(0.62, 0.16, 0.50);
+    this.debrisGeom = rawSlab.toNonIndexed();
+    rawSlab.dispose();
+
+    this.debrisColors = new Float32Array(MAX_DEBRIS_SLABS * 4);
+    this.debrisIds = new Float32Array(MAX_DEBRIS_SLABS);
+    this.debrisColorAttr = new THREE.InstancedBufferAttribute(this.debrisColors, 4);
+    this.debrisColorAttr.setUsage(THREE.DynamicDrawUsage);
+    this.debrisIdAttr = new THREE.InstancedBufferAttribute(this.debrisIds, 1);
+    this.debrisIdAttr.setUsage(THREE.DynamicDrawUsage);
+
+    this.debrisGeom.setAttribute('aSlabColor', this.debrisColorAttr);
+    this.debrisGeom.setAttribute('aSlabId', this.debrisIdAttr);
+
+    this.debrisMat = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3,
+      vertexShader: DEBRIS_VERT,
+      fragmentShader: DEBRIS_FRAG,
+      side: THREE.FrontSide,
+      uniforms: {
+        uLightDir: { value: new THREE.Vector3(0.52, 0.84, 0.48).normalize() },
+      },
+    });
+    // Opaque floor debris participates cleanly in B&W impact frame silhouettes
+    this.debrisMat.allowOverride = true;
+
+    this.debrisMesh = new THREE.InstancedMesh(this.debrisGeom, this.debrisMat, MAX_DEBRIS_SLABS);
+    this.debrisMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.debrisMesh.frustumCulled = false;
+    this.debrisMesh.count = 0;
+    this.scene.add(this.debrisMesh);
+
+    for (let i = 0; i < MAX_DEBRIS_SLABS; i++) {
+      this.debrisSlabs.push({
+        active: false,
+        age: 0,
+        settleDuration: 2.2,
+        sinkDuration: 0.45,
+        pos: new THREE.Vector3(),
+        vel: new THREE.Vector3(),
+        rot: new THREE.Euler(),
+        rotVel: new THREE.Vector3(),
+        scale: new THREE.Vector3(1, 1, 1),
+        color: new THREE.Color(0x6d7582),
+        restY: 0.07,
+        settled: false,
+        objectId: 80 + (i % 40),
+      });
+    }
   }
 
   public static fighterIdToElement(fighterId: string): ElementType {
@@ -802,6 +1010,7 @@ export class ElementalVfxSystem {
         s0.mesh.position.copy(pos);
         s0.material.uniforms['uProgress']!.value = 0.35;
         s0.material.uniforms['uOpacity']!.value = 0.9;
+        s0.material.uniforms['uWindMode']!.value = 1;
       } else if (!s0.active) {
         s0.material.uniforms['uOpacity']!.value = 0;
       }
@@ -845,6 +1054,7 @@ export class ElementalVfxSystem {
 
     if (visible) {
       this.dummyObj.position.copy(pos);
+      this.dummyObj.rotation.set(0, 0, 0);
       this.dummyObj.scale.set(0.3, 0.3, 0.3);
       this.dummyObj.updateMatrix();
       this.particleMesh.setMatrixAt(0, this.dummyObj.matrix);
@@ -852,7 +1062,7 @@ export class ElementalVfxSystem {
       this.particleColors[1] = 0.5;
       this.particleColors[2] = 0.2;
       this.particleColors[3] = 1;
-      this.particleParams[0] = 0;
+      this.particleParams[0] = 3;
       this.particleParams[1] = 0.3;
       this.particleParams[2] = 0.2;
       this.particleParams[3] = 0.9;
@@ -860,8 +1070,25 @@ export class ElementalVfxSystem {
       this.particleMesh.instanceMatrix.needsUpdate = true;
       this.particleColorAttr.needsUpdate = true;
       this.particleParamAttr.needsUpdate = true;
+
+      // Pre-warm pooled 3D blocky ground debris InstancedMesh shader
+      this.dummyObj.position.set(pos.x, 0.08, pos.z);
+      this.dummyObj.rotation.set(0.25, 0.4, 0.15);
+      this.dummyObj.scale.set(1, 1, 1);
+      this.dummyObj.updateMatrix();
+      this.debrisMesh.setMatrixAt(0, this.dummyObj.matrix);
+      this.debrisColors[0] = 0.46;
+      this.debrisColors[1] = 0.49;
+      this.debrisColors[2] = 0.55;
+      this.debrisColors[3] = 1;
+      this.debrisIds[0] = 80;
+      this.debrisMesh.count = 1;
+      this.debrisMesh.instanceMatrix.needsUpdate = true;
+      this.debrisColorAttr.needsUpdate = true;
+      this.debrisIdAttr.needsUpdate = true;
     } else {
       this.particleMesh.count = 0;
+      this.debrisMesh.count = 0;
     }
   }
 
@@ -908,35 +1135,74 @@ export class ElementalVfxSystem {
   }
 
   public spawnBlackFlash(worldPos: THREE.Vector3): void {
-    // 1. Signature ink-black core + blazing crimson corona burst
+    // 1. Massive jagged ink-black splash core + thick glowing crimson-red rim (~2x larger)
     this.spawnRing({
       pos: worldPos,
       style: 2,
-      core: 0xff3b58,
+      core: 0xff2a48,
       rim: 0xd90429,
-      baseScale: 1.35,
-      endScale: 4.4,
-      duration: 0.42,
+      baseScale: 2.5,
+      endScale: 8.6,
+      duration: 0.48,
       billboard: true,
     });
 
-    // 2. Secondary expanding crimson shockwave ring
+    // 2. Crisp 4-point crimson-white starburst flash at exact core center
+    this.spawnStarburstGlint(worldPos, 'void', 3.4);
+
+    // 3. Expanding translucent grey anime wind-cone shockwave (camera-facing + ground ring)
     this.spawnRing({
       pos: worldPos,
       style: 1,
-      core: 0xff8095,
-      rim: 0xd90429,
-      baseScale: 0.9,
-      endScale: 4.8,
-      duration: 0.36,
+      core: 0xf4f7fb,
+      rim: 0x9aa4b2,
+      baseScale: 1.45,
+      endScale: 7.4,
+      duration: 0.42,
       billboard: true,
     });
+    this.spawnRing({
+      pos: this.scratchPosB.set(worldPos.x, 0.16, worldPos.z),
+      style: 1,
+      core: 0xeff3f8,
+      rim: 0x8a94a4,
+      baseScale: 1.2,
+      endScale: 6.4,
+      duration: 0.44,
+      billboard: false,
+      horizontal: true,
+    });
 
-    // 3. 20 jagged black-and-crimson lightning bolts radiating outward
+    // 4. Long razor-sharp crimson lightning beams cutting diagonally wide across the camera view
+    for (let i = 0; i < 12; i++) {
+      const side = i % 2 === 0 ? 1 : -1;
+      const diagRoll = side * (0.48 + (i % 4) * 0.24) + (Math.random() - 0.5) * 0.18;
+      const offsetX = (Math.random() - 0.5) * 1.1;
+      const offsetY = (Math.random() - 0.5) * 0.9;
+      const offsetZ = (Math.random() - 0.5) * 1.1;
+      this.spawnParticle({
+        pos: this.scratchPosB.set(worldPos.x + offsetX, worldPos.y + offsetY, worldPos.z + offsetZ),
+        velX: Math.cos(diagRoll) * side * 2.2,
+        velY: Math.sin(diagRoll) * 1.8,
+        velZ: (Math.random() - 0.5) * 1.6,
+        mode: 2,
+        color: i % 3 === 0 ? 0xff4d6d : 0xd90429,
+        scaleX: 0.34 + Math.random() * 0.18,
+        scaleY: 3.8 + Math.random() * 2.6,
+        endScaleMult: 0.72,
+        duration: 0.32 + Math.random() * 0.14,
+        gravity: 0,
+        drag: 3.0,
+        roll: diagRoll,
+        spinRate: side * 0.65,
+      });
+    }
+
+    // 5. 20 crackling black-and-crimson lightning bolts radiating outward
     for (let i = 0; i < 20; i++) {
       const theta = (i / 20) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
-      const phi = (Math.random() - 0.5) * Math.PI * 0.7;
-      const spd = 4.5 + Math.random() * 6.5;
+      const phi = (Math.random() - 0.5) * Math.PI * 0.72;
+      const spd = 5.2 + Math.random() * 7.0;
       this.spawnParticle({
         pos: worldPos,
         velX: Math.cos(theta) * Math.cos(phi) * spd,
@@ -945,13 +1211,167 @@ export class ElementalVfxSystem {
         mode: 2,
         color: i % 3 === 0 ? 0xff4d6d : 0xd90429,
         scaleX: 0.28 + Math.random() * 0.14,
-        scaleY: 1.15 + Math.random() * 0.75,
-        duration: 0.28 + Math.random() * 0.16,
+        scaleY: 1.45 + Math.random() * 0.95,
+        duration: 0.32 + Math.random() * 0.16,
         gravity: 0,
-        drag: 5.0,
+        drag: 4.5,
         roll: Math.random() * Math.PI * 2,
         spinRate: (Math.random() - 0.5) * 6,
       });
+    }
+
+    // 6. Chunky square dust puffs + popped 3D concrete floor debris slabs
+    this.spawnDustBurst(this.scratchPosB.set(worldPos.x, 0.12, worldPos.z), 14, 1.35);
+    this.spawnGroundDebrisSlabs(this.scratchPosB.set(worldPos.x, 0, worldPos.z), 9, 1.85);
+  }
+
+  /**
+   * Wide semi-transparent white/light-grey anime crescent wind-slash ring wrapping
+   * around M1 punches, kicks, Heavy strikes, and slams (lingers 0.28-0.40s).
+   */
+  public spawnWindSlashRing(
+    worldPos: THREE.Vector3,
+    yawRad: number,
+    opts?: {
+      tiltX?: number;
+      rollZ?: number;
+      scale?: number;
+      duration?: number;
+      spinSpeed?: number;
+      tint?: number;
+    },
+  ): void {
+    const slot = this.slashes[this.slashCursor];
+    this.slashCursor = (this.slashCursor + 1) % this.slashes.length;
+    if (!slot) return;
+
+    const scale = opts?.scale ?? 1.55;
+    slot.active = true;
+    slot.age = 0;
+    slot.duration = opts?.duration ?? 0.32;
+    slot.baseScale = scale * 0.86;
+    slot.endScale = scale * 1.42;
+    slot.spinSpeed = opts?.spinSpeed ?? 3.6;
+
+    slot.mesh.position.set(worldPos.x, Math.max(0.85, worldPos.y), worldPos.z);
+    slot.mesh.rotation.set(opts?.tiltX ?? 0.14, yawRad, opts?.rollZ ?? 0);
+    slot.mesh.scale.setScalar(slot.baseScale);
+    slot.mesh.visible = true;
+
+    (slot.material.uniforms['uCoreColor']!.value as THREE.Color).set(opts?.tint ?? 0xffffff);
+    (slot.material.uniforms['uRimColor']!.value as THREE.Color).set(0xc4cdd9);
+    slot.material.uniforms['uDarkCore']!.value = 0.0;
+    slot.material.uniforms['uWindMode']!.value = 1.0;
+  }
+
+  /**
+   * Pre-impact wind-up telegraph: glowing elemental charge orb on active hand/body
+   * plus an expanding ground telegraph ring.
+   */
+  public spawnChargeTelegraph(
+    handPos: THREE.Vector3,
+    groundPos: THREE.Vector3,
+    element: ElementType,
+    duration = 0.38,
+  ): void {
+    const pal = ELEMENT_PALETTES[element];
+    this.spawnRing({
+      pos: handPos,
+      style: 5,
+      core: pal.core,
+      rim: pal.rim,
+      baseScale: 0.45,
+      endScale: 1.55,
+      duration,
+      billboard: true,
+    });
+    this.spawnRing({
+      pos: this.scratchPosB.set(groundPos.x, 0.12, groundPos.z),
+      style: 1,
+      core: pal.core,
+      rim: pal.rim,
+      baseScale: 0.65,
+      endScale: 2.9,
+      duration: duration * 1.05,
+      billboard: false,
+      horizontal: true,
+    });
+  }
+
+  /**
+   * Crisp 4-point anime starburst glint right before peak impact on heavy finishers.
+   */
+  public spawnStarburstGlint(
+    worldPos: THREE.Vector3,
+    element: ElementType = 'neutral',
+    scale = 2.1,
+  ): void {
+    const pal = ELEMENT_PALETTES[element];
+    this.spawnRing({
+      pos: worldPos,
+      style: 6,
+      core: 0xffffff,
+      rim: pal.rim,
+      baseScale: scale * 0.42,
+      endScale: scale * 1.25,
+      duration: 0.22,
+      billboard: true,
+    });
+  }
+
+  /**
+   * Pops 6-10 pooled low-poly tilted concrete/asphalt 3D floor slabs upward in a ring
+   * around slam impact points; slabs settle on the ground for ~2.0-2.5s then sink smoothly.
+   */
+  public spawnGroundDebrisSlabs(
+    worldPos: THREE.Vector3,
+    count = 8,
+    ringRadius = 1.55,
+  ): void {
+    const clampedCount = Math.min(Math.max(count, 6), 10);
+    const palette = [0x636c7a, 0x525a66, 0x767f8e, 0x474f5a];
+
+    for (let i = 0; i < clampedCount; i++) {
+      const slot = this.debrisSlabs[this.debrisCursor];
+      this.debrisCursor = (this.debrisCursor + 1) % MAX_DEBRIS_SLABS;
+      if (!slot) continue;
+
+      const ang = (i / clampedCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.42;
+      const rad = ringRadius * (0.68 + Math.random() * 0.55);
+      const sx = 0.72 + Math.random() * 0.58;
+      const sy = 0.8 + Math.random() * 0.55;
+      const sz = 0.72 + Math.random() * 0.55;
+
+      slot.active = true;
+      slot.age = 0;
+      slot.settleDuration = 2.0 + Math.random() * 0.5;
+      slot.sinkDuration = 0.45;
+      slot.settled = false;
+      slot.restY = 0.055 * sy + Math.random() * 0.035;
+
+      slot.pos.set(
+        worldPos.x + Math.cos(ang) * rad,
+        0.04,
+        worldPos.z + Math.sin(ang) * rad,
+      );
+      const outwardSpd = 1.1 + Math.random() * 1.5;
+      slot.vel.set(
+        Math.cos(ang) * outwardSpd,
+        3.6 + Math.random() * 2.8,
+        Math.sin(ang) * outwardSpd,
+      );
+
+      // Tilt slabs outward away from the crater center like shattered concrete plates
+      const tiltPitch = (0.38 + Math.random() * 0.42) * (Math.random() > 0.2 ? 1 : -1);
+      const tiltRoll = (Math.random() - 0.5) * 0.55;
+      slot.rot.set(tiltPitch, ang + Math.PI * 0.5, tiltRoll);
+      slot.rotVel.set(
+        (Math.random() - 0.5) * 3.8,
+        (Math.random() - 0.5) * 2.2,
+        (Math.random() - 0.5) * 3.2,
+      );
+      slot.scale.set(sx, sy, sz);
+      slot.color.setHex(palette[i % palette.length] ?? 0x636c7a);
     }
   }
 
@@ -995,6 +1415,7 @@ export class ElementalVfxSystem {
       duration: 0.34,
       billboard: true,
     });
+    this.spawnStarburstGlint(worldPos, 'fire', 2.4);
     for (let i = 0; i < 18; i++) {
       const ang = (i / 18) * Math.PI * 2 + Math.random() * 0.3;
       const spd = 3.5 + Math.random() * 4.5;
@@ -1028,7 +1449,7 @@ export class ElementalVfxSystem {
       billboard: false,
       horizontal: true,
     });
-    this.spawnDustBurst(worldPos, 10);
+    this.spawnDustBurst(worldPos, 10, 1.15);
   }
 
   public spawnDashRing(
@@ -1057,7 +1478,69 @@ export class ElementalVfxSystem {
     (slot.material.uniforms['uRimColor']!.value as THREE.Color).set(pal.rim);
     (slot.material.uniforms['uCoreColor']!.value as THREE.Color).set(pal.core);
 
-    this.spawnDustBurst(worldPos, 6);
+    this.spawnDustBurst(worldPos, 8, 1.05);
+  }
+
+  /**
+   * Spawns chunky flat-shaded square white/grey dust puffs trailing behind a dashing fighter's feet.
+   */
+  public spawnDashDustTrail(worldPos: THREE.Vector3, yawRad: number): void {
+    const backX = -Math.sin(yawRad);
+    const backZ = -Math.cos(yawRad);
+    const rightX = Math.cos(yawRad);
+    const rightZ = -Math.sin(yawRad);
+
+    for (let i = 0; i < 2; i++) {
+      const lateral = (i === 0 ? -1 : 1) * (0.14 + Math.random() * 0.14);
+      const sz = 0.24 + Math.random() * 0.14;
+      this.spawnParticle({
+        pos: this.scratchPos.set(
+          worldPos.x + backX * 0.24 + rightX * lateral,
+          0.14 + Math.random() * 0.1,
+          worldPos.z + backZ * 0.24 + rightZ * lateral,
+        ),
+        velX: backX * (1.2 + Math.random() * 1.1) + rightX * lateral * 1.4,
+        velY: 0.55 + Math.random() * 0.65,
+        velZ: backZ * (1.2 + Math.random() * 1.1) + rightZ * lateral * 1.4,
+        mode: 3,
+        color: i === 0 ? 0xf2f4f7 : 0xcbd2dc,
+        scaleX: sz,
+        scaleY: sz,
+        endScaleMult: 1.55,
+        duration: 0.30 + Math.random() * 0.12,
+        gravity: 1.2,
+        drag: 4.0,
+        roll: (Math.random() - 0.5) * 0.9,
+        spinRate: (Math.random() - 0.5) * 3.5,
+      });
+    }
+  }
+
+  /**
+   * Spawns chunky square dust puffs beneath a fighter sliding from knockback.
+   */
+  public spawnSlideDust(worldPos: THREE.Vector3, velX: number, velZ: number): void {
+    const sz = 0.28 + Math.random() * 0.16;
+    this.spawnParticle({
+      pos: this.scratchPos.set(
+        worldPos.x + (Math.random() - 0.5) * 0.35,
+        0.15,
+        worldPos.z + (Math.random() - 0.5) * 0.35,
+      ),
+      velX: -velX * 0.15 + (Math.random() - 0.5) * 0.9,
+      velY: 0.8 + Math.random() * 0.8,
+      velZ: -velZ * 0.15 + (Math.random() - 0.5) * 0.9,
+      mode: 3,
+      color: Math.random() > 0.45 ? 0xeef1f5 : 0xc6cdd8,
+      scaleX: sz,
+      scaleY: sz,
+      endScaleMult: 1.7,
+      duration: 0.34 + Math.random() * 0.14,
+      gravity: 1.5,
+      drag: 4.2,
+      roll: (Math.random() - 0.5) * 1.2,
+      spinRate: (Math.random() - 0.5) * 4.0,
+    });
   }
 
   public spawnSlashArc(
@@ -1074,10 +1557,10 @@ export class ElementalVfxSystem {
     const pal = ELEMENT_PALETTES[element];
     slot.active = true;
     slot.age = 0;
-    slot.duration = 0.22;
+    slot.duration = 0.28;
     slot.baseScale = scale * 0.85;
-    slot.endScale = scale * 1.25;
-    slot.spinSpeed = 5.5;
+    slot.endScale = scale * 1.32;
+    slot.spinSpeed = 5.0;
 
     slot.mesh.position.set(worldPos.x, Math.max(1.15, worldPos.y), worldPos.z);
     slot.mesh.rotation.set(tiltRad, yawRad, (Math.random() - 0.5) * 0.35);
@@ -1087,6 +1570,7 @@ export class ElementalVfxSystem {
     (slot.material.uniforms['uCoreColor']!.value as THREE.Color).set(pal.core);
     (slot.material.uniforms['uRimColor']!.value as THREE.Color).set(pal.rim);
     slot.material.uniforms['uDarkCore']!.value = pal.darkCore ? 1.0 : 0.0;
+    slot.material.uniforms['uWindMode']!.value = 0.0;
   }
 
   public spawnGroundCrack(worldPos: THREE.Vector3, element: ElementType = 'neutral'): void {
@@ -1097,15 +1581,16 @@ export class ElementalVfxSystem {
     const pal = ELEMENT_PALETTES[element];
     slot.active = true;
     slot.age = 0;
-    slot.duration = 1.5;
+    slot.duration = 1.8;
 
     slot.mesh.position.set(worldPos.x, 0.03, worldPos.z);
     slot.mesh.rotation.set(-Math.PI * 0.5, 0, Math.random() * Math.PI * 2);
-    slot.mesh.scale.setScalar(2.8);
+    slot.mesh.scale.setScalar(3.1);
     slot.mesh.visible = true;
 
     (slot.material.uniforms['uGlowColor']!.value as THREE.Color).set(pal.rim);
-    this.spawnDustBurst(worldPos, 10);
+    this.spawnDustBurst(worldPos, 12, 1.25);
+    this.spawnGroundDebrisSlabs(worldPos, 8, 1.6);
   }
 
   public spawnElementalPillar(worldPos: THREE.Vector3, element: 'fire' | 'frost'): void {
@@ -1200,28 +1685,32 @@ export class ElementalVfxSystem {
     }
   }
 
-  public spawnDustBurst(worldPos: THREE.Vector3, count = 8): void {
+  public spawnDustBurst(worldPos: THREE.Vector3, count = 8, scaleMult = 1.0): void {
     for (let i = 0; i < count; i++) {
       const ang = (i / count) * Math.PI * 2 + Math.random() * 0.4;
-      const spd = 1.8 + Math.random() * 2.4;
+      const spd = (1.9 + Math.random() * 2.5) * scaleMult;
+      const sz = (0.28 + Math.random() * 0.16) * scaleMult;
       this.spawnParticle({
         pos: this.scratchPos.set(worldPos.x, 0.16, worldPos.z),
         velX: Math.cos(ang) * spd,
-        velY: 0.6 + Math.random() * 1.1,
+        velY: (0.75 + Math.random() * 1.2) * scaleMult,
         velZ: Math.sin(ang) * spd,
         mode: 3,
-        color: 0xd8d3c8,
-        scaleX: 0.34,
-        scaleY: 0.34,
-        duration: 0.35 + Math.random() * 0.15,
-        gravity: 1.5,
-        drag: 4.5,
+        color: i % 2 === 0 ? 0xf0f2f6 : 0xc8cfd9,
+        scaleX: sz,
+        scaleY: sz,
+        endScaleMult: 1.65,
+        duration: 0.36 + Math.random() * 0.16,
+        gravity: 1.8,
+        drag: 4.2,
+        roll: (Math.random() - 0.5) * 1.1,
+        spinRate: (Math.random() - 0.5) * 3.8,
       });
     }
   }
 
   /**
-   * Dispatches any Milestone 3 animation clip VFX event ID to its full elemental JJK effect.
+   * Dispatches any Milestone 3 animation clip VFX event ID to its full elemental JJS effect.
    */
   public triggerClipVfxEvent(
     eventId: string,
@@ -1241,16 +1730,29 @@ export class ElementalVfxSystem {
       case 'ember_trail':
         this.spawnDashRing(ownerPos, ownerYaw, 'fire');
         this.spawnAfterimage(ownerPos, ownerYaw, 'fire');
-        this.spawnSlashArc(frontPos, ownerYaw, 'fire', 0.18, 1.3);
+        this.spawnSlashArc(frontPos, ownerYaw, 'fire', 0.18, 1.35);
+        this.spawnWindSlashRing(frontPos, ownerYaw, { scale: 1.65, duration: 0.32 });
         break;
       case 'flare_arc':
-        this.spawnSlashArc(frontPos, ownerYaw, 'fire', -0.45, 1.65);
+        this.spawnSlashArc(frontPos, ownerYaw, 'fire', -0.45, 1.75);
+        this.spawnWindSlashRing(frontPos, ownerYaw, { tiltX: -0.65, scale: 1.85, duration: 0.36 });
+        this.spawnStarburstGlint(frontPos, 'fire', 2.0);
         this.spawnHitSpark(frontPos, false, 'fire');
         break;
       case 'flame_pillar':
         this.spawnElementalPillar(
           this.scratchPos.set(ownerPos.x + fwdX * 0.7, 0, ownerPos.z + fwdZ * 0.7),
           'fire',
+        );
+        this.spawnGroundDebrisSlabs(
+          this.scratchPos.set(ownerPos.x + fwdX * 0.7, 0, ownerPos.z + fwdZ * 0.7),
+          7,
+          1.45,
+        );
+        this.spawnDustBurst(
+          this.scratchPos.set(ownerPos.x + fwdX * 0.7, 0.12, ownerPos.z + fwdZ * 0.7),
+          10,
+          1.15,
         );
         this.spawnRing({
           pos: this.scratchPos.set(ownerPos.x, 0.18, ownerPos.z),
@@ -1280,7 +1782,9 @@ export class ElementalVfxSystem {
         this.spawnHitSpark(this.scratchPos.set(ownerPos.x, 1.15, ownerPos.z), false, 'frost');
         break;
       case 'ice_lance_form':
-        this.spawnSlashArc(frontPos, ownerYaw, 'frost', 0.08, 1.5);
+        this.spawnSlashArc(frontPos, ownerYaw, 'frost', 0.08, 1.55);
+        this.spawnWindSlashRing(frontPos, ownerYaw, { scale: 1.75, duration: 0.34 });
+        this.spawnStarburstGlint(frontPos, 'frost', 2.0);
         this.spawnHitSpark(frontPos, false, 'frost');
         break;
       case 'frost_ring':
@@ -1290,12 +1794,17 @@ export class ElementalVfxSystem {
           core: 0xf0fcff,
           rim: 0x70e4ff,
           baseScale: 0.9,
-          endScale: 3.3,
-          duration: 0.3,
+          endScale: 3.4,
+          duration: 0.32,
           billboard: false,
           horizontal: true,
         });
-        this.spawnSlashArc(this.scratchPos.set(ownerPos.x, 1.1, ownerPos.z), ownerYaw, 'frost', 0.05, 1.75);
+        this.spawnSlashArc(this.scratchPos.set(ownerPos.x, 1.1, ownerPos.z), ownerYaw, 'frost', 0.05, 1.8);
+        this.spawnWindSlashRing(this.scratchPos.set(ownerPos.x, 1.08, ownerPos.z), ownerYaw, {
+          scale: 1.9,
+          duration: 0.36,
+        });
+        this.spawnGroundDebrisSlabs(ownerPos, 6, 1.5);
         break;
       case 'ice_pillar_form':
         this.spawnElementalPillar(
@@ -1325,18 +1834,11 @@ export class ElementalVfxSystem {
       case 'void_trail':
         this.spawnAfterimage(ownerPos, ownerYaw, 'void');
         this.spawnSlashArc(frontPos, ownerYaw, 'void', 0.22, 1.55);
+        this.spawnWindSlashRing(frontPos, ownerYaw, { scale: 1.7, duration: 0.34 });
         break;
       case 'void_charge':
-        this.spawnRing({
-          pos: frontPos,
-          style: 1,
-          core: 0xff2846,
-          rim: 0x3b0818,
-          baseScale: 1.9,
-          endScale: 0.35,
-          duration: 0.26,
-          billboard: true,
-        });
+        this.spawnChargeTelegraph(frontPos, ownerPos, 'void', 0.42);
+        this.spawnStarburstGlint(frontPos, 'void', 2.2);
         break;
       case 'black_flash':
         this.spawnBlackFlash(frontPos);
@@ -1347,12 +1849,13 @@ export class ElementalVfxSystem {
           style: 1,
           core: 0xff3b58,
           rim: 0x5c0a1e,
-          baseScale: 0.8,
-          endScale: 4.5,
-          duration: 0.4,
+          baseScale: 0.9,
+          endScale: 5.0,
+          duration: 0.42,
           billboard: false,
           horizontal: true,
         });
+        this.spawnWindSlashRing(frontPos, ownerYaw, { tiltX: 0.08, scale: 2.15, duration: 0.4 });
         this.spawnHitSpark(frontPos, true, 'void');
         break;
       case 'void_tether':
@@ -1362,7 +1865,7 @@ export class ElementalVfxSystem {
       case 'crimson_lightning':
         this.spawnAfterimage(ownerPos, ownerYaw, 'void');
         this.spawnHitSpark(this.scratchPos.set(ownerPos.x, 1.15, ownerPos.z), true, 'void');
-        this.spawnSlashArc(frontPos, ownerYaw, 'void', -0.3, 1.5);
+        this.spawnSlashArc(frontPos, ownerYaw, 'void', -0.3, 1.55);
         break;
 
       // --- Universal & Awakening ---
@@ -1381,16 +1884,8 @@ export class ElementalVfxSystem {
         );
         break;
       case 'heavy_charge':
-        this.spawnRing({
-          pos: frontPos,
-          style: 1,
-          core: 0xfff0cc,
-          rim: ELEMENT_PALETTES[element].rim,
-          baseScale: 1.4,
-          endScale: 0.4,
-          duration: 0.22,
-          billboard: true,
-        });
+        this.spawnChargeTelegraph(frontPos, ownerPos, element, 0.36);
+        this.spawnStarburstGlint(frontPos, element, 1.9);
         break;
       case 'ground_crack':
         this.spawnGroundCrack(
@@ -1399,23 +1894,18 @@ export class ElementalVfxSystem {
         );
         break;
       case 'land_dust':
-        this.spawnDustBurst(ownerPos, 9);
+        this.spawnDustBurst(ownerPos, 10, 1.15);
         break;
       case 'awakening_gather':
       case 'domain_sign': {
         const el = (payload?.['element'] as ElementType | undefined) ?? element;
-        const pal = ELEMENT_PALETTES[el];
-        this.spawnRing({
-          pos: this.scratchPos.set(ownerPos.x, 1.1, ownerPos.z),
-          style: 1,
-          core: pal.core,
-          rim: pal.rim,
-          baseScale: 2.6,
-          endScale: 0.5,
-          duration: 0.35,
-          billboard: false,
-          horizontal: true,
-        });
+        this.spawnChargeTelegraph(
+          this.scratchPos.set(ownerPos.x, 1.35, ownerPos.z),
+          ownerPos,
+          el,
+          0.52,
+        );
+        this.spawnStarburstGlint(this.scratchPos.set(ownerPos.x, 1.35, ownerPos.z), el, 2.4);
         break;
       }
       case 'awakening_burst': {
@@ -1427,15 +1917,17 @@ export class ElementalVfxSystem {
           core: pal.core,
           rim: pal.rim,
           baseScale: 0.9,
-          endScale: 5.5,
+          endScale: 5.8,
           duration: 0.48,
           billboard: false,
           horizontal: true,
         });
+        this.spawnGroundDebrisSlabs(ownerPos, 8, 2.1);
         if (el === 'void') {
           this.spawnBlackFlash(this.scratchPos.set(ownerPos.x, 1.3, ownerPos.z));
         } else {
           this.spawnHitSpark(this.scratchPos.set(ownerPos.x, 1.3, ownerPos.z), true, el);
+          this.spawnStarburstGlint(this.scratchPos.set(ownerPos.x, 1.3, ownerPos.z), el, 3.0);
         }
         break;
       }
@@ -1510,7 +2002,7 @@ export class ElementalVfxSystem {
       slot.material.uniforms['uOpacity']!.value = 1 - t * t;
     }
 
-    // 2. Step Slash Arcs
+    // 2. Step Slash Arcs & Wide Crescent Wind-Slash Rings
     for (const slot of this.slashes) {
       if (!slot.active) continue;
       slot.age += vfxDt;
@@ -1520,8 +2012,9 @@ export class ElementalVfxSystem {
         slot.mesh.visible = false;
         continue;
       }
+      const easeOut = 1 - (1 - t) * (1 - t);
       slot.mesh.rotation.y += slot.spinSpeed * vfxDt;
-      slot.mesh.scale.setScalar(THREE.MathUtils.lerp(slot.baseScale, slot.endScale, t));
+      slot.mesh.scale.setScalar(THREE.MathUtils.lerp(slot.baseScale, slot.endScale, easeOut));
       slot.material.uniforms['uProgress']!.value = t;
       slot.material.uniforms['uOpacity']!.value = 1 - t * t;
     }
@@ -1630,12 +2123,81 @@ export class ElementalVfxSystem {
       this.particleColorAttr.needsUpdate = true;
       this.particleParamAttr.needsUpdate = true;
     }
+
+    // 7. Step Pooled 3D Blocky Ground Debris Slabs (pop up -> settle ~2.2s -> smooth sink)
+    let activeDebris = 0;
+    for (let i = 0; i < MAX_DEBRIS_SLABS; i++) {
+      const s = this.debrisSlabs[i];
+      if (!s || !s.active) continue;
+
+      s.age += vfxDt;
+      const totalLife = s.settleDuration + s.sinkDuration;
+      if (s.age >= totalLife) {
+        s.active = false;
+        continue;
+      }
+
+      if (!s.settled) {
+        s.vel.y -= 18.5 * vfxDt;
+        s.pos.addScaledVector(s.vel, vfxDt);
+        s.rot.x += s.rotVel.x * vfxDt;
+        s.rot.y += s.rotVel.y * vfxDt;
+        s.rot.z += s.rotVel.z * vfxDt;
+
+        if (s.pos.y <= s.restY && s.vel.y < 0) {
+          s.pos.y = s.restY;
+          s.vel.set(0, 0, 0);
+          s.rotVel.set(0, 0, 0);
+          // Clamp resting tilt so slabs sit believably jutting out of the floor
+          s.rot.x = THREE.MathUtils.clamp(s.rot.x, -0.78, 0.78);
+          s.rot.z = THREE.MathUtils.clamp(s.rot.z, -0.65, 0.65);
+          s.settled = true;
+        }
+      }
+
+      let sinkOffsetY = 0;
+      let sinkScale = 1;
+      if (s.age > s.settleDuration) {
+        const sinkT = Math.min((s.age - s.settleDuration) / Math.max(s.sinkDuration, 1e-4), 1);
+        sinkOffsetY = -0.26 * sinkT * sinkT;
+        sinkScale = Math.max(0.05, 1 - sinkT * 0.65);
+      }
+
+      this.dummyObj.position.set(s.pos.x, s.pos.y + sinkOffsetY, s.pos.z);
+      this.dummyObj.rotation.copy(s.rot);
+      this.dummyObj.scale.set(
+        s.scale.x * sinkScale,
+        s.scale.y * sinkScale,
+        s.scale.z * sinkScale,
+      );
+      this.dummyObj.updateMatrix();
+
+      this.debrisMesh.setMatrixAt(activeDebris, this.dummyObj.matrix);
+      const cOff = activeDebris * 4;
+      this.debrisColors[cOff] = s.color.r;
+      this.debrisColors[cOff + 1] = s.color.g;
+      this.debrisColors[cOff + 2] = s.color.b;
+      this.debrisColors[cOff + 3] = 1;
+      this.debrisIds[activeDebris] = s.objectId;
+      activeDebris++;
+    }
+
+    this.debrisMesh.count = activeDebris;
+    if (activeDebris > 0) {
+      this.debrisMesh.instanceMatrix.needsUpdate = true;
+      this.debrisColorAttr.needsUpdate = true;
+      this.debrisIdAttr.needsUpdate = true;
+    }
   }
 
   public dispose(): void {
     this.particleMesh.removeFromParent();
     this.particleGeom.dispose();
     this.particleMat.dispose();
+
+    this.debrisMesh.removeFromParent();
+    this.debrisGeom.dispose();
+    this.debrisMat.dispose();
 
     for (const r of this.rings) {
       r.mesh.removeFromParent();
@@ -1713,6 +2275,7 @@ export class ElementalVfxSystem {
     color: number;
     scaleX: number;
     scaleY: number;
+    endScaleMult?: number;
     duration: number;
     gravity: number;
     drag: number;
@@ -1733,7 +2296,7 @@ export class ElementalVfxSystem {
     p.drag = opts.drag;
     p.scaleX = opts.scaleX;
     p.scaleY = opts.scaleY;
-    p.endScaleMult = opts.mode === 3 ? 1.8 : 0.35;
+    p.endScaleMult = opts.endScaleMult ?? (opts.mode === 3 ? 1.65 : 0.35);
     p.color.setHex(opts.color);
     p.billboard = true;
     p.roll = opts.roll ?? (Math.random() - 0.5) * 1.4;

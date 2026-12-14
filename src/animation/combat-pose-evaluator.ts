@@ -206,6 +206,7 @@ export class CombatPoseEvaluator {
   private activeClipId: string | null = null;
   private currentFrame = 0;
   private lastEvaluatedFrame = -1;
+  private lastEventFrame = -1;
   private finished = false;
   private inCancelWindow = false;
 
@@ -260,7 +261,7 @@ export class CombatPoseEvaluator {
   }
 
   public getCurrentFrame(): number {
-    return this.lastEvaluatedFrame >= 0 ? this.lastEvaluatedFrame : this.currentFrame;
+    return this.lastEvaluatedFrame >= 0 ? Math.floor(this.lastEvaluatedFrame) : Math.floor(this.currentFrame);
   }
 
   public isFinished(): boolean {
@@ -334,6 +335,7 @@ export class CombatPoseEvaluator {
     this.activeClipId = clipId;
     this.currentFrame = 0;
     this.lastEvaluatedFrame = -1;
+    this.lastEventFrame = -1;
     this.finished = false;
     this.inCancelWindow = false;
     this.blendFramesTotal = Math.max(0, config.blendFrames);
@@ -358,6 +360,7 @@ export class CombatPoseEvaluator {
     const clampedFrame = Math.min(Math.max(frame, 0), Math.max(clip.totalFrames - 1, 0));
     this.currentFrame = clampedFrame;
     this.lastEvaluatedFrame = clampedFrame;
+    this.lastEventFrame = clampedFrame;
     this.evaluateAtFrame(clampedFrame);
     this.copyCurrentToPrev();
     this.applyToRig(1, 0, 0, 'horizontal');
@@ -365,10 +368,11 @@ export class CombatPoseEvaluator {
   }
 
   /**
-   * Steps one canonical 60 Hz simulation frame and returns any CombatClipEvents firing
-   * on this exact frame.
+   * Steps one canonical 60 Hz simulation tick with optional playback speed scaling
+   * (e.g. 0.74x for readable M1s, 0.68x for weighty Specials/Heavies) while firing
+   * every CombatClipEvent deterministically once when crossed.
    */
-  public stepFixedFrame(): CombatClipEvent[] {
+  public stepFixedFrame(speedScale = 1): CombatClipEvent[] {
     if (!this.activeClip) {
       return [];
     }
@@ -380,29 +384,42 @@ export class CombatPoseEvaluator {
 
     const emittedEvents: CombatClipEvent[] = [];
     for (const ev of this.activeClip.events) {
-      if (ev.frame === evaluatedFrame) {
+      if (ev.frame > this.lastEventFrame && ev.frame <= evaluatedFrame + 1e-5) {
         if (ev.type === 'cancel_window') {
           this.inCancelWindow = true;
         }
         emittedEvents.push(ev);
       }
     }
+    this.lastEventFrame = evaluatedFrame;
 
     if (this.blendFramesTotal > 0 && this.blendFramesElapsed < this.blendFramesTotal) {
       this.blendFramesElapsed++;
     }
 
+    const step = Math.max(0.05, speedScale);
     if (this.activeClip.totalFrames > 0) {
-      if (evaluatedFrame + 1 >= this.activeClip.totalFrames) {
-        if (this.activeClip.loop) {
-          this.currentFrame = 0;
+      const lastFrameIdx = this.activeClip.totalFrames - 1;
+      if (this.activeClip.loop) {
+        const nextFrame = evaluatedFrame + step;
+        if (nextFrame >= this.activeClip.totalFrames) {
+          this.currentFrame = nextFrame % this.activeClip.totalFrames;
+          this.lastEventFrame = -1;
           this.inCancelWindow = false;
         } else {
-          this.currentFrame = this.activeClip.totalFrames - 1;
-          this.finished = true;
+          this.currentFrame = nextFrame;
         }
+      } else if (evaluatedFrame >= lastFrameIdx - 1e-4) {
+        this.currentFrame = lastFrameIdx;
+        this.finished = true;
       } else {
-        this.currentFrame = evaluatedFrame + 1;
+        const nextFrame = evaluatedFrame + step;
+        if (nextFrame >= this.activeClip.totalFrames) {
+          this.currentFrame = lastFrameIdx;
+          this.finished = true;
+        } else {
+          this.currentFrame = Math.min(nextFrame, lastFrameIdx);
+        }
       }
     }
 

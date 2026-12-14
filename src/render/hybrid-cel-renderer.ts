@@ -108,11 +108,18 @@ void main() {
   float dU = texelFetch(uDepthTex, tU, 0).r;
 
   float idC = mCenter.b;
-  bool hasFighter = idC > 0.001;
+  bool isTransparentVfx = idC >= 0.94;
+  bool hasOpaqueMesh = idC > 0.001 && !isTransparentVfx;
   bool isEmissiveVfx = cCenter.a > 0.5;
   vec3 outlineSrgb = linearToSrgb(uOutlineColor);
 
-  if (hasFighter) {
+  if (isTransparentVfx) {
+    // Transparent / additive / premultiplied combat VFX: preserve exact premultiplied alpha
+    fragColor = vec4(cCenter.rgb, clamp(cCenter.a, 0.0, 1.0));
+    return;
+  }
+
+  if (hasOpaqueMesh) {
     if (isEmissiveVfx) {
       // Pure glowing combat VFX skips ink outline overwrite
       fragColor = vec4(cCenter.rgb, 1.0);
@@ -126,13 +133,12 @@ void main() {
 
     float outline = mCenter.a > 0.5 ? 1.0 : 0.0;
 
-    // Check 4 neighbors: only trigger interior/part-id outlines against other fighter pixels
-    // (never bleed outlines from an occluding pillar sitting in front of the fighter)
+    // Check 4 neighbors: only trigger interior/part-id outlines against other opaque fighter/debris pixels
     vec4 neighbors[4] = vec4[4](mL, mR, mD, mU);
     float nDepths[4] = float[4](dL, dR, dD, dU);
     for (int i = 0; i < 4; i++) {
       float nId = neighbors[i].b;
-      if (nId > 0.001) {
+      if (nId > 0.001 && nId < 0.94) {
         float nLinD = linearizeDepth(nDepths[i]);
         // Draw separating ink line on the closer pixel when objectId differs
         if (abs(idC - nId) > 0.002 && dC <= nLinD + 0.04) {
@@ -153,17 +159,23 @@ void main() {
     return;
   }
 
-  // Empty/background pixel: draw 1px outer silhouette ink border ONLY if a neighbor is a fighter
-  // AND this pixel is NOT an occluding pillar/floor sitting in front of that fighter!
+  // Empty/background pixel: draw 1px outer silhouette ink border ONLY if a neighbor is an opaque fighter/debris
+  // AND this pixel is NOT an occluding pillar/floor sitting in front of that mesh!
   bool drawOuterInk = false;
   float eps = 0.00025;
-  if (mL.b > 0.001 && dCenterRaw >= dL - eps) drawOuterInk = true;
-  if (mR.b > 0.001 && dCenterRaw >= dR - eps) drawOuterInk = true;
-  if (mD.b > 0.001 && dCenterRaw >= dD - eps) drawOuterInk = true;
-  if (mU.b > 0.001 && dCenterRaw >= dU - eps) drawOuterInk = true;
+  if (mL.b > 0.001 && mL.b < 0.94 && dCenterRaw >= dL - eps) drawOuterInk = true;
+  if (mR.b > 0.001 && mR.b < 0.94 && dCenterRaw >= dR - eps) drawOuterInk = true;
+  if (mD.b > 0.001 && mD.b < 0.94 && dCenterRaw >= dD - eps) drawOuterInk = true;
+  if (mU.b > 0.001 && mU.b < 0.94 && dCenterRaw >= dU - eps) drawOuterInk = true;
 
   if (drawOuterInk) {
     fragColor = vec4(outlineSrgb, 1.0);
+    return;
+  }
+
+  // Transparent VFX pixel with low alpha below vfxId threshold (still preserve additive glow)
+  if (max(cCenter.r, max(cCenter.g, cCenter.b)) > 0.004 || cCenter.a > 0.004) {
+    fragColor = vec4(cCenter.rgb, clamp(cCenter.a, 0.0, 1.0));
     return;
   }
 
@@ -194,10 +206,34 @@ void main() {
   vec4 arena = texture(uArenaTex, vUv);
 
   vec3 arenaRgb = arena.rgb;
-  if (uImpactPhase == 2 && uUseDirectFallback == 0) {
-    // Monochrome impact frame 1-2: push arena into high-contrast stark black/white
-    float lum = dot(arenaRgb, vec3(0.299, 0.587, 0.114));
-    arenaRgb = vec3(step(0.45, lum) * 0.15);
+  if (uImpactPhase == 2) {
+    // True B&W High-Contrast Manga Impact Frame: stark white background + radial black spikes
+    vec2 centered = vUv * 2.0 - 1.0;
+    float radius = length(centered);
+    vec2 dir = centered / max(radius, 1e-4);
+    float spikeMask = 0.0;
+    if (uHasVfxNoise == 1) {
+      // Seam-free circular UV lookup (zero atan discontinuity) for sharp radial manga spikes
+      vec2 radialUvA = dir * 0.42 + vec2(0.5) + vec2(uTime * 0.25, -uTime * 0.19);
+      vec2 radialUvB = dir * 0.24 + vec2(0.5) + vec2(-uTime * 0.17, uTime * 0.31);
+      float streakA = texture(uVfxNoiseTex, radialUvA).a;
+      float streakB = texture(uVfxNoiseTex, radialUvB).g;
+      float spikeReach = smoothstep(0.28, 1.02, radius + (streakA - 0.48) * 0.65);
+      spikeMask = step(0.52, streakA * 0.72 + (1.0 - streakB) * 0.28) * step(0.45, spikeReach);
+    }
+    if (uUseDirectFallback == 0) {
+      arenaRgb = mix(vec3(0.98, 0.98, 0.99), vec3(0.02, 0.02, 0.03), spikeMask);
+    } else {
+      // Preserve crimson/emissive VFX rendered directly into arenaTex while pushing arena to stark B&W
+      float maxC = max(arenaRgb.r, max(arenaRgb.g, arenaRgb.b));
+      float minC = min(arenaRgb.r, min(arenaRgb.g, arenaRgb.b));
+      float sat = maxC - minC;
+      if (sat < 0.22) {
+        float lum = dot(arenaRgb, vec3(0.299, 0.587, 0.114));
+        vec3 bw = lum < 0.12 ? vec3(0.02) : mix(vec3(0.98), vec3(0.02), spikeMask);
+        arenaRgb = bw;
+      }
+    }
   }
 
   vec3 color = arenaRgb;
@@ -211,12 +247,12 @@ void main() {
     vec2 sharpUv = (qi + 0.5 + smoothF) / uLowResSize;
 
     vec4 fg = texture(uResolvedLowResTex, sharpUv);
-    // Premultiplied alpha composite: crisp low-res fighters/VFX over 720p cel arena
+    // Premultiplied alpha composite: crisp low-res fighters/VFX over 720p cel arena (or B&W impact bg)
     color = fg.rgb + arenaRgb * (1.0 - fg.a);
   }
 
   // Seam-free circular-lookup anime speed-lines on dash / heavy impact
-  if (uSpeedLineIntensity > 0.01 && uHasVfxNoise == 1) {
+  if (uSpeedLineIntensity > 0.01 && uHasVfxNoise == 1 && uImpactPhase == 0) {
     vec2 centered = vUv * 2.0 - 1.0;
     float radius = length(centered);
     vec2 dir = centered / max(radius, 1e-4);

@@ -558,7 +558,7 @@ export function createOccluderDepthMaterial(): THREE.ShaderMaterial {
 }
 
 const MONOCHROME_OVERRIDE_VERTEX_SHADER = /* glsl */ `
-out vec3 vWorldNormal;
+out vec3 vViewNormal;
 #include <skinning_pars_vertex>
 
 void main() {
@@ -567,7 +567,7 @@ void main() {
   #include <skinbase_vertex>
   #include <skinnormal_vertex>
   #include <skinning_vertex>
-  vWorldNormal = normalize(mat3(modelMatrix) * objectNormal);
+  vViewNormal = normalize(normalMatrix * objectNormal);
   gl_Position = projectionMatrix * modelViewMatrix * vec4(transformed, 1.0);
 }
 `;
@@ -577,23 +577,24 @@ precision highp float;
 precision highp int;
 precision highp sampler2D;
 
-uniform vec3 uLightDir;
-in vec3 vWorldNormal;
+in vec3 vViewNormal;
 
 layout(location = 0) out vec4 gColor;
 layout(location = 1) out vec4 gMeta;
 
 void main() {
-  float ndotl = dot(normalize(vWorldNormal), normalize(uLightDir));
-  float bw = step(0.18, ndotl);
-  gColor = vec4(vec3(bw), 0.0);
-  gMeta = vec4(0.5, 0.5, 0.99, 0.0);
+  vec3 viewN = normalize(vViewNormal);
+  float rim = 1.0 - max(dot(viewN, vec3(0.0, 0.0, 1.0)), 0.0);
+  // Pitch-black silhouette with razor-thin stark white manga rim edge
+  float edgeFlash = step(0.86, rim);
+  gColor = vec4(vec3(mix(0.015, 0.98, edgeFlash)), 0.0);
+  gMeta = vec4(0.5, 0.5, 0.88, 0.0);
 }
 `;
 
 /**
- * Zero-FBO Impact Frame 1-2 hard black/white MRT override material (Rule 01).
- * VFX meshes with allowOverride = false preserve crimson/orange energy over monochrome silhouettes.
+ * Zero-FBO Impact Frame 1-2 stark pitch-black silhouette MRT override material (Rule 01).
+ * VFX meshes with allowOverride = false preserve blazing crimson/elemental energy over the B&W frame.
  */
 export function createMonochromeMrtOverrideMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
