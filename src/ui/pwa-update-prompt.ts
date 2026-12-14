@@ -32,15 +32,15 @@ export function initPwaUpdatePrompt(container: HTMLElement): PwaUpdatePromptHand
 
     const label = document.createElement('span');
     label.className = 'pwa-update-text';
-    label.textContent = 'New Update Available';
+    label.textContent = 'UPDATE READY';
 
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'pwa-update-button';
-    button.textContent = 'Reload';
+    button.textContent = 'RELOAD';
     button.addEventListener('click', () => {
       button.disabled = true;
-      button.textContent = 'Updating...';
+      button.textContent = 'RELOADING...';
       applyUpdate();
     });
 

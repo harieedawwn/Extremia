@@ -48,9 +48,11 @@ export class OrbitCameraController {
   private pitch = 0.24;
 
   private isDragging = false;
+  private activePointerId: number | null = null;
   private lastPointerX = 0;
   private lastPointerY = 0;
   private attached = false;
+  private titleOrbitAngle = 0.38;
 
   private readonly raycaster = new THREE.Raycaster();
   private readonly pivotPos = new THREE.Vector3();
@@ -78,6 +80,7 @@ export class OrbitCameraController {
     this.domElement.addEventListener('pointerdown', this.handlePointerDown);
     window.addEventListener('pointermove', this.handlePointerMove);
     window.addEventListener('pointerup', this.handlePointerUp);
+    window.addEventListener('pointercancel', this.handlePointerUp);
     this.domElement.addEventListener('wheel', this.handleWheel, { passive: true });
   }
 
@@ -87,8 +90,10 @@ export class OrbitCameraController {
     this.domElement.removeEventListener('pointerdown', this.handlePointerDown);
     window.removeEventListener('pointermove', this.handlePointerMove);
     window.removeEventListener('pointerup', this.handlePointerUp);
+    window.removeEventListener('pointercancel', this.handlePointerUp);
     this.domElement.removeEventListener('wheel', this.handleWheel);
     this.isDragging = false;
+    this.activePointerId = null;
   }
 
   public getForwardYaw(): number {
@@ -109,6 +114,32 @@ export class OrbitCameraController {
     this.pitch = THREE.MathUtils.clamp(pitchRad, this.minPitchRad, this.maxPitchRad);
     if (distance !== undefined) {
       this.distance = THREE.MathUtils.clamp(distance, 2.2, 11.0);
+    }
+  }
+
+  /**
+   * Gently orbits around the midpoint of the two idle fighters for the live 3D Title & Select screens.
+   */
+  public updateTitleOrbit(
+    dt: number,
+    p1Pos: THREE.Vector3,
+    p2Pos: THREE.Vector3,
+  ): void {
+    this.titleOrbitAngle = wrapAngleRad(this.titleOrbitAngle + dt * 0.16);
+    const midX = (p1Pos.x + p2Pos.x) * 0.5;
+    const midZ = (p1Pos.z + p2Pos.z) * 0.5;
+    const radius = 6.2;
+    const camX = midX + Math.sin(this.titleOrbitAngle) * radius;
+    const camZ = midZ + Math.cos(this.titleOrbitAngle) * radius;
+    const camY = 2.15 + Math.sin(this.titleOrbitAngle * 0.7) * 0.18;
+
+    this.camera.position.set(camX, camY, camZ);
+    this.lookTarget.set(midX, 1.28, midZ);
+    this.camera.lookAt(this.lookTarget);
+
+    if (Math.abs(this.camera.fov - this.baseFovDeg) > 0.05) {
+      this.camera.fov = this.baseFovDeg;
+      this.camera.updateProjectionMatrix();
     }
   }
 
@@ -224,14 +255,17 @@ export class OrbitCameraController {
   }
 
   private readonly handlePointerDown = (e: PointerEvent): void => {
-    if (e.button !== 0 && e.button !== 2) return;
+    if (e.target !== this.domElement) return;
+    if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 2) return;
+    if (this.activePointerId !== null) return;
     this.isDragging = true;
+    this.activePointerId = e.pointerId;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
   };
 
   private readonly handlePointerMove = (e: PointerEvent): void => {
-    if (!this.isDragging) return;
+    if (!this.isDragging || e.pointerId !== this.activePointerId) return;
     const dx = e.clientX - this.lastPointerX;
     const dy = e.clientY - this.lastPointerY;
     this.lastPointerX = e.clientX;
@@ -245,11 +279,13 @@ export class OrbitCameraController {
     );
   };
 
-  private readonly handlePointerUp = (): void => {
+  private readonly handlePointerUp = (e: PointerEvent): void => {
+    if (e.pointerId !== this.activePointerId) return;
     this.isDragging = false;
+    this.activePointerId = null;
   };
 
   private readonly handleWheel = (e: WheelEvent): void => {
-    this.distance = THREE.MathUtils.clamp(this.distance + e.deltaY * 0.0035, 2.8, 9.5);
+    this.distance = THREE.MathUtils.clamp(this.distance + e.deltaY * 0.003, 2.8, 9.5);
   };
 }

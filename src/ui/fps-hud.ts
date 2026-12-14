@@ -51,6 +51,10 @@ export class FpsHud {
       `ARENA ${renderStatus.arenaWidth}x${renderStatus.arenaHeight} // MRT ${renderStatus.targetLowResWidth}x${renderStatus.targetLowResHeight} // DPR ${renderStatus.currentDpr.toFixed(2)}`;
   }
 
+  public setVisible(visible: boolean): void {
+    this.root.classList.toggle('ui-hidden', !visible);
+  }
+
   public dispose(): void {
     this.root.remove();
   }

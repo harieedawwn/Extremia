@@ -16,11 +16,13 @@ export type AudioElement = 'fire' | 'frost' | 'void' | 'neutral';
 export class CombatAudioEngine {
   private context: AudioContext | null = null;
   private compressor: DynamicsCompressorNode | null = null;
+  private masterGain: GainNode | null = null;
   private sfxBus: GainNode | null = null;
   private bgmBus: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private distortionCurve: Float32Array<ArrayBuffer> | null = null;
   private unlocked = false;
+  private masterVolume = 0.85;
 
   public attachUnlockListener(): void {
     window.addEventListener('pointerdown', this.handleFirstUserGesture, { once: true });
@@ -29,6 +31,28 @@ export class CombatAudioEngine {
 
   public isUnlocked(): boolean {
     return this.unlocked;
+  }
+
+  public setMasterVolume(volume: number): void {
+    this.masterVolume = Math.max(0, Math.min(1, volume));
+    if (this.masterGain && this.context) {
+      this.masterGain.gain.setTargetAtTime(this.masterVolume, this.context.currentTime, 0.015);
+    }
+  }
+
+  public getMasterVolume(): number {
+    return this.masterVolume;
+  }
+
+  public playUiClick(): void {
+    if (!this.isReady()) return;
+    this.playCombatTone(640, 0.038, 'triangle', 0.11);
+  }
+
+  public playUiConfirm(): void {
+    if (!this.isReady()) return;
+    this.playCombatTone(520, 0.05, 'triangle', 0.14);
+    this.playCombatTone(780, 0.075, 'sine', 0.12);
   }
 
   /** Computes playback rate multiplier with +/-5% to +/-10% pitch jitter. */
@@ -376,12 +400,15 @@ export class CombatAudioEngine {
       this.compressor.attack.value = 0.003;
       this.compressor.release.value = 0.15;
 
+      this.masterGain = this.context.createGain();
+      this.masterGain.gain.value = this.masterVolume;
       this.sfxBus = this.context.createGain();
       this.bgmBus = this.context.createGain();
 
       this.sfxBus.connect(this.compressor);
       this.bgmBus.connect(this.compressor);
-      this.compressor.connect(this.context.destination);
+      this.compressor.connect(this.masterGain);
+      this.masterGain.connect(this.context.destination);
 
       // Pre-bake 0.5s white noise buffer (0 GC during combat)
       const sampleCount = Math.floor(this.context.sampleRate * 0.5);

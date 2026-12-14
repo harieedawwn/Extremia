@@ -156,7 +156,7 @@ const AWAKENING_DURATION_SEC = 12.0;
 const COMBO_RESET_SEC = 1.8;
 const SPECIAL_FACE_RANGE = 6.5;
 const M1_CHAIN_GRACE_SEC = 0.4;
-const SPECIAL_COOLDOWN_DURATIONS: readonly number[] = [4.0, 5.5, 6.0, 8.0, 9.0];
+export const SPECIAL_COOLDOWN_DURATIONS: readonly number[] = [4.0, 5.5, 6.0, 8.0, 9.0];
 
 const SPECIAL_ACTIONS: readonly CombatAction[] = [
   'special_1',
@@ -523,6 +523,21 @@ export class SandboxCombatController {
 
   public getClipTotalFrames(clipId: string): number {
     return this.clipMeta.get(clipId)?.totalFrames ?? 1;
+  }
+
+  /**
+   * Advances only the idle stance animations for both fighters on the Title & Select screens.
+   */
+  public stepShowcaseIdle(): void {
+    this.p1.prevPos.copy(this.p1.pos);
+    this.p1.prevYaw = this.p1.yaw;
+    this.p2.prevPos.copy(this.p2.pos);
+    this.p2.prevYaw = this.p2.yaw;
+
+    this.p1.evaluator.stepFixedFrame();
+    this.p2.evaluator.stepFixedFrame();
+    this.syncRigMatrix(this.p1);
+    this.syncRigMatrix(this.p2);
   }
 
   public stepFixed(fixedDt: number): HitstopStepResult {

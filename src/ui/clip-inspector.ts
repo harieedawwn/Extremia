@@ -123,7 +123,12 @@ export class ClipInspector {
     this.root.remove();
   }
 
+  public setVisible(visible: boolean): void {
+    this.root.classList.toggle('ui-hidden', !visible);
+  }
+
   private readonly handleGlobalKey = (event: KeyboardEvent): void => {
+    if (this.root.classList.contains('ui-hidden')) return;
     if (event.code === 'BracketLeft') this.step(-1);
     else if (event.code === 'BracketRight') this.step(1);
   };

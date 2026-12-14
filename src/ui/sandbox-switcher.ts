@@ -220,6 +220,10 @@ export class SandboxSwitcher {
     this.root.classList.toggle('sandbox-switcher--busy', busy);
   }
 
+  public setVisible(visible: boolean): void {
+    this.root.classList.toggle('ui-hidden', !visible);
+  }
+
   public dispose(): void {
     this.root.remove();
   }

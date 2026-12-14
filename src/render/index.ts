@@ -16,4 +16,5 @@ export {
   type AdaptiveDprStatus,
   type HybridCelRendererConfig,
   type HybridRenderFrameParams,
+  type RenderResolutionMode,
 } from './hybrid-cel-renderer.ts';

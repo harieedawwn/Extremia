@@ -13,6 +13,7 @@ export {
   type OrbitCameraUpdateParams,
 } from './orbit-camera.ts';
 export {
+  SPECIAL_COOLDOWN_DURATIONS,
   SandboxCombatController,
   type CombatMode,
   type DamageEvent,

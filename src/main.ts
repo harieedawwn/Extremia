@@ -23,15 +23,21 @@ import {
   type SandboxFighterId,
 } from './fighters/index.ts';
 import { PcKeyboardController } from './input/index.ts';
+import { initAndroidOtaUpdater } from './platform/ota-updater.ts';
 import { HybridCelRenderer } from './render/index.ts';
 import {
   ClipInspector,
   CombatHud,
   FpsHud,
   LoadingOverlay,
+  MenuScreens,
   SandboxSwitcher,
+  TouchControls,
   initPwaUpdatePrompt,
   installPreloadErrorGuard,
+  loadSavedSettings,
+  type GameSettings,
+  type SelectScreenState,
 } from './ui/index.ts';
 import './ui/styles.css';
 import {
@@ -92,13 +98,18 @@ async function bootstrap(): Promise<void> {
     throw new Error('Missing #game-canvas or #hud-root mount elements.');
   }
 
-  // 2. Minimal 100% English zero-emoji loading overlay shown during boot, GLB load & Pre-Warm
+  // 2. Minimal 100% English zero-emoji loading overlay, PWA Smart-Reload & native Android OTA
   const loadingOverlay = new LoadingOverlay(hudRoot);
-  initPwaUpdatePrompt(hudRoot);
+  const pwaPrompt = initPwaUpdatePrompt(hudRoot);
+  const otaUpdater = initAndroidOtaUpdater(hudRoot);
 
   // Read optional initial URL params for deterministic showcase/QA
   const params = new URLSearchParams(window.location.search);
-  let activeMode: CombatMode = parseMode(params.get('mode'), 'training');
+  const debugFromUrl = params.get('debug') === '1';
+  const touchFromUrl = params.get('touch');
+  const autoStart = params.get('autostart') === '1' || params.has('seek');
+
+  let activeMode: CombatMode = parseMode(params.get('mode'), 'vs_bot');
   let activeDifficulty: BotDifficulty = parseDifficulty(params.get('difficulty'), 'normal');
   let activeFormat: MatchFormat = parseFormat(params.get('format'), 'bo3');
   let activeP1Id: FighterId = parseFighterId(params.get('p1Fighter'), 'kai');
@@ -108,13 +119,22 @@ async function bootstrap(): Promise<void> {
   );
   let activeArenaId: ArenaId = parseArenaId(params.get('arena'), 'city');
 
+  let settings: GameSettings = loadSavedSettings(debugFromUrl);
+  if (touchFromUrl === '1' || touchFromUrl === 'on') {
+    settings = { ...settings, touchControlsMode: 'on' };
+  } else if (touchFromUrl === '0' || touchFromUrl === 'off') {
+    settings = { ...settings, touchControlsMode: 'off' };
+  }
+
   // 3. Initialize core managers, audio, input, and procedural 256x256 VFX DataTexture
   const stateManager = new GameStateManager('BOOT');
   const audioEngine = new CombatAudioEngine();
   audioEngine.attachUnlockListener();
+  audioEngine.setMasterVolume(settings.masterVolume);
 
   const keyboard = new PcKeyboardController();
   keyboard.attach();
+  keyboard.setEnabled(autoStart);
 
   loadingOverlay.setStatus('BAKING PROCEDURAL VFX...');
   const proceduralVfxTex = createProceduralVfxDataTexture();
@@ -129,11 +149,11 @@ async function bootstrap(): Promise<void> {
 
   const celRenderer = new HybridCelRenderer({
     canvas,
-    lowResHeight: 360,
     arenaMaxHeight: 720,
     outlineColor: 0x0b0d14,
     backgroundColor: arena.backgroundColor,
   });
+  celRenderer.setResolutionMode(settings.resolutionMode);
 
   const camera = new THREE.PerspectiveCamera(
     50,
@@ -169,14 +189,50 @@ async function bootstrap(): Promise<void> {
 
   let sandbox: SandboxCombatController;
   let switcher: SandboxSwitcher;
+  let menuScreens: MenuScreens;
+  let touchControls: TouchControls;
+
+  const isInActiveMatch = (): boolean => {
+    const phase = stateManager.getState().phase;
+    return phase === 'IN_MATCH' || phase === 'TRAINING';
+  };
+
+  const enterPause = (): void => {
+    if (!isInActiveMatch()) return;
+    stateManager.setPhase('PAUSED');
+    keyboard.setEnabled(false);
+    touchControls.setCombatVisible(false);
+    menuScreens.showPause();
+  };
+
+  const resumeFromPause = (): void => {
+    if (stateManager.getState().phase !== 'PAUSED') return;
+    menuScreens.hideAll();
+    stateManager.setPhase(activeMode === 'training' ? 'TRAINING' : 'IN_MATCH');
+    keyboard.setEnabled(true);
+    touchControls.setCombatVisible(true);
+  };
+
+  const returnToMainMenu = (): void => {
+    stateManager.setPhase('MAIN_MENU');
+    keyboard.setEnabled(false);
+    touchControls.setCombatVisible(false);
+    combatHud.setVisible(false);
+    sandbox.setMode('training');
+    sandbox.rematch();
+    menuScreens.showTitle();
+  };
 
   const combatHud = new CombatHud(hudRoot, {
     onRematch: () => {
       sandbox.rematch();
     },
     onSwitchMode: () => {
-      const nextMode: CombatMode = activeMode === 'vs_bot' ? 'training' : 'vs_bot';
-      applyModeChange(nextMode);
+      returnToMainMenu();
+    },
+    onPause: () => {
+      audioEngine.playUiClick();
+      enterPause();
     },
   });
   const fpsHud = new FpsHud(hudRoot);
@@ -194,7 +250,7 @@ async function bootstrap(): Promise<void> {
   });
   sandbox.setBotDifficulty(activeDifficulty);
   sandbox.setMatchFormat(activeFormat);
-  sandbox.setMode(activeMode);
+  sandbox.setMode(autoStart ? activeMode : 'training');
 
   const handleResize = (): void => {
     const w = window.innerWidth;
@@ -208,14 +264,18 @@ async function bootstrap(): Promise<void> {
 
   // Position camera cleanly before mandatory 2-pass startup Pre-Warm
   const initialJuice = juice.step(0);
-  cameraController.update({
-    dt: 1 / 60,
-    playerPos: sandbox.getP1Position(),
-    targetPos: sandbox.getP2Position(),
-    lockedOn: false,
-    colliders: arena.colliders,
-    juice: initialJuice,
-  });
+  if (autoStart) {
+    cameraController.update({
+      dt: 1 / 60,
+      playerPos: sandbox.getP1Position(),
+      targetPos: sandbox.getP2Position(),
+      lockedOn: false,
+      colliders: arena.colliders,
+      juice: initialJuice,
+    });
+  } else {
+    cameraController.updateTitleOrbit(0, sandbox.getP1Position(), sandbox.getP2Position());
+  }
 
   // 6. Mandatory 2 genuine renderer.render() Pre-Warm passes behind loading overlay (Rule 01)
   loadingOverlay.setStatus('PRE-WARMING SHADERS...');
@@ -247,7 +307,7 @@ async function bootstrap(): Promise<void> {
     });
   };
 
-  // 7. Live Mode / Bot / Training / Roster / Arena Switcher (zero page reload)
+  // 7. Live Fighter / Arena Swap Helpers (zero page reload)
   let swapInFlight = false;
 
   const syncSwitcherState = (): void => {
@@ -261,6 +321,37 @@ async function bootstrap(): Promise<void> {
       p2: activeP2Id,
       arena: activeArenaId,
     });
+    menuScreens.updateSelectState({
+      mode: activeMode,
+      p1: activeP1Id,
+      p2: activeP2Id,
+      arena: activeArenaId,
+      matchFormat: activeFormat,
+      botDifficulty: activeDifficulty,
+    });
+  };
+
+  const swapP1Fighter = (nextId: FighterId): void => {
+    if (swapInFlight || nextId === activeP1Id) return;
+    swapInFlight = true;
+    switcher.setBusy(true);
+    void fighterFactory
+      .spawn({ slotId: 'p1', fighterId: nextId, objectIdBase: 10 })
+      .then((nextP1) => {
+        fighterScene.remove(p1Fighter.root);
+        p1Fighter.dispose();
+        p1Fighter = nextP1;
+        activeP1Id = nextId;
+        fighterScene.add(p1Fighter.root);
+        sandbox.swapP1(p1Fighter);
+        syncSwitcherState();
+        combatHud.update(sandbox.getHudState(), camera, 0);
+        renderSingleFrame();
+      })
+      .finally(() => {
+        swapInFlight = false;
+        switcher.setBusy(false);
+      });
   };
 
   const swapP2Fighter = (nextId: SandboxFighterId): void => {
@@ -286,17 +377,48 @@ async function bootstrap(): Promise<void> {
       });
   };
 
+  const swapArena = (nextArenaId: ArenaId): void => {
+    if (swapInFlight || nextArenaId === activeArenaId) return;
+    arena.dispose();
+    arena = createPlayableArena(nextArenaId);
+    activeArenaId = nextArenaId;
+    celRenderer.setBackgroundColor(arena.backgroundColor);
+    sandbox.swapArena(arena);
+    syncSwitcherState();
+    combatHud.update(sandbox.getHudState(), camera, 0);
+    renderSingleFrame();
+  };
+
   const applyModeChange = (nextMode: CombatMode): void => {
     activeMode = nextMode;
     sandbox.setMode(nextMode);
-    stateManager.setPhase(nextMode === 'training' ? 'TRAINING' : 'IN_MATCH');
-    // Auto-select a real fighter opponent when entering VS Bot from Training Dummy
+    if (isInActiveMatch()) {
+      stateManager.setPhase(nextMode === 'training' ? 'TRAINING' : 'IN_MATCH');
+    }
     if (nextMode === 'vs_bot' && activeP2Id === 'dummy') {
       swapP2Fighter(activeP1Id === 'vex' ? 'kai' : 'vex');
     }
     syncSwitcherState();
   };
 
+  const startMatchFromSelect = (sel: SelectScreenState): void => {
+    activeMode = sel.mode;
+    activeDifficulty = sel.botDifficulty;
+    activeFormat = sel.matchFormat;
+    sandbox.setBotDifficulty(activeDifficulty);
+    sandbox.setMatchFormat(activeFormat);
+    sandbox.setMode(activeMode);
+    sandbox.rematch();
+
+    menuScreens.hideAll();
+    combatHud.setVisible(true);
+    stateManager.setPhase(activeMode === 'training' ? 'TRAINING' : 'IN_MATCH');
+    keyboard.setEnabled(true);
+    touchControls.setCombatVisible(true);
+    syncSwitcherState();
+  };
+
+  // Developer overlays (hidden by default; shown only with ?debug=1 or Settings -> Debug Overlay)
   switcher = new SandboxSwitcher(
     hudRoot,
     {
@@ -330,42 +452,74 @@ async function bootstrap(): Promise<void> {
         sandbox.setTrainingSettings(partial);
         syncSwitcherState();
       },
-      onSelectP1: (nextId) => {
-        if (swapInFlight || nextId === activeP1Id) return;
-        swapInFlight = true;
-        switcher.setBusy(true);
-        void fighterFactory
-          .spawn({ slotId: 'p1', fighterId: nextId, objectIdBase: 10 })
-          .then((nextP1) => {
-            fighterScene.remove(p1Fighter.root);
-            p1Fighter.dispose();
-            p1Fighter = nextP1;
-            activeP1Id = nextId;
-            fighterScene.add(p1Fighter.root);
-            sandbox.swapP1(p1Fighter);
-            syncSwitcherState();
-            combatHud.update(sandbox.getHudState(), camera, 0);
-            renderSingleFrame();
-          })
-          .finally(() => {
-            swapInFlight = false;
-            switcher.setBusy(false);
-          });
+      onSelectP1: (nextId) => swapP1Fighter(nextId),
+      onSelectP2: (nextId) => swapP2Fighter(nextId),
+      onSelectArena: (nextArenaId) => swapArena(nextArenaId),
+    },
+  );
+
+  // Mobile SVG Touch Controls
+  touchControls = new TouchControls(hudRoot, {
+    onMoveVector: (x, z) => keyboard.setVirtualMove(x, z),
+    onAction: (action) => keyboard.pushVirtualAction(action),
+    onBlockHold: (held) => keyboard.setVirtualBlock(held),
+  });
+
+  // Production Title / Select / Settings / Controls / Pause Menus
+  const applySettings = (next: GameSettings): void => {
+    settings = { ...next };
+    audioEngine.setMasterVolume(settings.masterVolume);
+    celRenderer.setResolutionMode(settings.resolutionMode);
+    touchControls.setMode(settings.touchControlsMode);
+    combatHud.setTouchMode(touchControls.isActive());
+
+    const showDebug = settings.debugOverlay;
+    switcher.setVisible(showDebug);
+    clipInspector.setVisible(showDebug);
+    fpsHud.setVisible(showDebug);
+    combatHud.setDebugVisible(showDebug);
+  };
+
+  menuScreens = new MenuScreens(
+    hudRoot,
+    {
+      mode: activeMode,
+      p1: activeP1Id,
+      p2: activeP2Id,
+      arena: activeArenaId,
+      matchFormat: activeFormat,
+      botDifficulty: activeDifficulty,
+    },
+    settings,
+    {
+      onPlaySound: (kind) => {
+        if (kind === 'confirm') audioEngine.playUiConfirm();
+        else audioEngine.playUiClick();
       },
-      onSelectP2: (nextId) => {
-        swapP2Fighter(nextId);
-      },
-      onSelectArena: (nextArenaId) => {
-        if (swapInFlight || nextArenaId === activeArenaId) return;
-        arena.dispose();
-        arena = createPlayableArena(nextArenaId);
-        activeArenaId = nextArenaId;
-        celRenderer.setBackgroundColor(arena.backgroundColor);
-        sandbox.swapArena(arena);
+      onSelectP1: (id) => swapP1Fighter(id),
+      onSelectP2: (id) => swapP2Fighter(id),
+      onSelectArena: (id) => swapArena(id),
+      onSelectFormat: (format) => {
+        activeFormat = format;
+        sandbox.setMatchFormat(format);
         syncSwitcherState();
-        combatHud.update(sandbox.getHudState(), camera, 0);
-        renderSingleFrame();
       },
+      onSelectDifficulty: (diff) => {
+        activeDifficulty = diff;
+        sandbox.setBotDifficulty(diff);
+        syncSwitcherState();
+      },
+      onStartFight: (sel) => startMatchFromSelect(sel),
+      onSettingsChange: (next) => applySettings(next),
+      onResume: () => resumeFromPause(),
+      onRestart: () => {
+        menuScreens.hideAll();
+        sandbox.rematch();
+        stateManager.setPhase(activeMode === 'training' ? 'TRAINING' : 'IN_MATCH');
+        keyboard.setEnabled(true);
+        touchControls.setCombatVisible(true);
+      },
+      onMainMenu: () => returnToMainMenu(),
     },
   );
 
@@ -412,7 +566,7 @@ async function bootstrap(): Promise<void> {
     },
   };
 
-  // 8b. Compact Clip Inspector: scrub any registered clip frame-by-frame or play it live
+  // 8b. Compact Clip Inspector (hidden by default; shown when Debug Overlay is ON)
   const clipInspector = new ClipInspector(
     hudRoot,
     COMBAT_ANIMATION_CLIPS.map((c) => ({ id: c.id, category: c.category, totalFrames: c.totalFrames })),
@@ -428,6 +582,25 @@ async function bootstrap(): Promise<void> {
       },
     },
   );
+
+  // Apply initial settings (sets debug visibility, touch mode, resolution, volume)
+  applySettings(settings);
+
+  // Global Escape key toggles Pause Menu during active combat
+  const handleGlobalEsc = (e: KeyboardEvent): void => {
+    if (e.code !== 'Escape' || e.repeat) return;
+    const phase = stateManager.getState().phase;
+    if (phase === 'IN_MATCH' || phase === 'TRAINING') {
+      e.preventDefault();
+      audioEngine.playUiClick();
+      enterPause();
+    } else if (phase === 'PAUSED') {
+      e.preventDefault();
+      audioEngine.playUiClick();
+      resumeFromPause();
+    }
+  };
+  window.addEventListener('keydown', handleGlobalEsc);
 
   // Optional URL query debug bridge (?p1=x,z&seek=Clip:Frame&cam=yaw,pitch,dist)
   const p1Param = params.get('p1');
@@ -467,43 +640,82 @@ async function bootstrap(): Promise<void> {
 
   const loop = new FixedLoop({
     onFixedUpdate(fixedDt) {
+      const phase = stateManager.getState().phase;
+      if (phase === 'MAIN_MENU' || phase === 'CHARACTER_SELECT') {
+        sandbox.stepShowcaseIdle();
+        lastVfxDtScale = 1;
+        return;
+      }
+      if (phase === 'PAUSED') {
+        return;
+      }
       const hitstopStep = sandbox.stepFixed(fixedDt);
       lastVfxDtScale = hitstopStep.active ? 0.25 : 1;
     },
     onRender(alpha, frameDt, metrics) {
-      elapsedSec += frameDt;
-      sandbox.applyVisualTransforms(alpha);
+      const phase = stateManager.getState().phase;
+      if (phase !== 'PAUSED') {
+        elapsedSec += frameDt;
+      }
 
-      lastJuiceState = juice.step(frameDt);
-      const orbitDelta = keyboard.getCameraOrbitDelta();
-      cameraController.update({
-        dt: frameDt,
-        playerPos: sandbox.getP1Position(),
-        targetPos: sandbox.getP2Position(),
-        lockedOn: sandbox.isLockedOn(),
-        colliders: arena.colliders,
-        juice: lastJuiceState,
-        orbitKeyDeltaX: orbitDelta.x,
-        orbitKeyDeltaY: orbitDelta.y,
-      });
+      if (phase === 'MAIN_MENU' || phase === 'CHARACTER_SELECT') {
+        sandbox.applyVisualTransforms(1);
+        cameraController.updateTitleOrbit(frameDt, sandbox.getP1Position(), sandbox.getP2Position());
+        vfxSystem.updateAuras(sandbox.getAuraTargets(), frameDt);
+        vfxSystem.step(frameDt, camera);
+      } else if (phase !== 'PAUSED') {
+        sandbox.applyVisualTransforms(alpha);
 
-      const vfxDt = frameDt * lastVfxDtScale;
-      vfxSystem.updateAuras(sandbox.getAuraTargets(), vfxDt);
-      vfxSystem.step(vfxDt, camera);
+        lastJuiceState = juice.step(frameDt);
+        const orbitDelta = keyboard.getCameraOrbitDelta();
+        cameraController.update({
+          dt: frameDt,
+          playerPos: sandbox.getP1Position(),
+          targetPos: sandbox.getP2Position(),
+          lockedOn: sandbox.isLockedOn(),
+          colliders: arena.colliders,
+          juice: lastJuiceState,
+          orbitKeyDeltaX: orbitDelta.x,
+          orbitKeyDeltaY: orbitDelta.y,
+        });
+
+        const vfxDt = frameDt * lastVfxDtScale;
+        vfxSystem.updateAuras(sandbox.getAuraTargets(), vfxDt);
+        vfxSystem.step(vfxDt, camera);
+      }
 
       celRenderer.updateAdaptiveDpr(metrics.frameTimeMs, frameDt);
       renderSingleFrame();
 
-      fpsHud.update(metrics, celRenderer.getStatus());
-      combatHud.update(sandbox.getHudState(), camera, frameDt);
+      if (settings.debugOverlay) {
+        fpsHud.update(metrics, celRenderer.getStatus());
+      }
+      if (phase === 'IN_MATCH' || phase === 'TRAINING') {
+        const hudState = sandbox.getHudState();
+        combatHud.update(hudState, camera, frameDt);
+        touchControls.update(hudState);
+      }
     },
   });
 
-  stateManager.setPhase(activeMode === 'training' ? 'TRAINING' : 'IN_MATCH');
+  if (autoStart) {
+    stateManager.setPhase(activeMode === 'training' ? 'TRAINING' : 'IN_MATCH');
+    menuScreens.hideAll();
+    combatHud.setVisible(true);
+    touchControls.setCombatVisible(true);
+  } else {
+    stateManager.setPhase('MAIN_MENU');
+    combatHud.setVisible(false);
+    touchControls.setCombatVisible(false);
+    menuScreens.showTitle();
+  }
+
   loadingOverlay.hide();
   loop.start();
 
   window.addEventListener('beforeunload', () => {
+    window.removeEventListener('keydown', handleGlobalEsc);
+    window.removeEventListener('resize', handleResize);
     loop.dispose();
     keyboard.detach();
     cameraController.detach();
@@ -515,10 +727,14 @@ async function bootstrap(): Promise<void> {
     fighterFactory.dispose();
     arena.dispose();
     celRenderer.dispose();
+    menuScreens.dispose();
+    touchControls.dispose();
     switcher.dispose();
     clipInspector.dispose();
     combatHud.dispose();
     fpsHud.dispose();
+    pwaPrompt.dispose();
+    otaUpdater.dispose();
     loadingOverlay.dispose();
   });
 }

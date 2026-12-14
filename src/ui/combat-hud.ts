@@ -11,13 +11,14 @@ interface FloatingDamageEntry {
 export interface CombatHudCallbacks {
   onRematch: () => void;
   onSwitchMode: () => void;
+  onPause?: () => void;
 }
 
 /**
- * Clean 100% English, zero-emoji Milestone 4 Combat HUD:
+ * Clean 100% English, zero-emoji Combat HUD:
  * - P1 & P2 HP, Guard, and Awakening bars (scaleX transform only, zero layout thrash)
- * - Round win pips (BO3 / BO1) & Round/KO/Match Over center banner with Rematch button
- * - Lock-on indicator, Evasive cooldown, combo counter, active clip/frame readout, floating damage popups
+ * - Top-center SVG Pause button + Round win pips (BO3 / BO1) & Round/KO/Match Over center banner
+ * - Lock-on indicator, Evasive cooldown, combo counter, optional debug clip readout, floating damage popups
  */
 export class CombatHud {
   private readonly root: HTMLDivElement;
@@ -38,6 +39,7 @@ export class CombatHud {
   private readonly evasiveBadgeEl: HTMLDivElement;
   private readonly comboBadgeEl: HTMLDivElement;
   private readonly stateReadoutEl: HTMLDivElement;
+  private readonly controlsBarEl: HTMLDivElement;
   private readonly movesLineEl: HTMLSpanElement;
   private readonly bannerEl: HTMLDivElement;
   private readonly bannerTitleEl: HTMLDivElement;
@@ -95,9 +97,31 @@ export class CombatHud {
     this.p1PipsEl.className = 'round-pips';
     p1Block.append(p1Header, p1Track, p1SubMeters, this.p1PipsEl);
 
+    // Center column: Arena/Round pill + crisp SVG Pause button
+    const centerCol = document.createElement('div');
+    centerCol.className = 'combat-center-col';
+
     this.arenaPillEl = document.createElement('div');
     this.arenaPillEl.className = 'vs-pill';
     this.arenaPillEl.textContent = 'CITY';
+
+    const pauseBtn = document.createElement('button');
+    pauseBtn.type = 'button';
+    pauseBtn.className = 'hud-pause-btn';
+    pauseBtn.setAttribute('aria-label', 'Pause Match');
+    pauseBtn.dataset['hudAction'] = 'pause';
+    pauseBtn.innerHTML =
+      '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">' +
+      '<rect x="5" y="4" width="5" height="16" fill="currentColor" />' +
+      '<rect x="14" y="4" width="5" height="16" fill="currentColor" />' +
+      '</svg>';
+    pauseBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      pauseBtn.blur();
+      callbacks?.onPause?.();
+    });
+
+    centerCol.append(this.arenaPillEl, pauseBtn);
 
     const p2Block = document.createElement('div');
     p2Block.className = 'hp-block hp-block--p2';
@@ -136,9 +160,9 @@ export class CombatHud {
     this.p2PipsEl.className = 'round-pips round-pips--right';
     p2Block.append(p2Header, p2Track, p2SubMeters, this.p2PipsEl);
 
-    topBar.append(p1Block, this.arenaPillEl, p2Block);
+    topBar.append(p1Block, centerCol, p2Block);
 
-    // Status strip (Lock-on + Evasive CD + Combo + Clip readout)
+    // Status strip (Lock-on + Evasive CD + Combo + optional debug Clip readout)
     const statusStrip = document.createElement('div');
     statusStrip.className = 'combat-status-strip';
 
@@ -155,7 +179,7 @@ export class CombatHud {
     this.comboBadgeEl.textContent = '0 HIT';
 
     this.stateReadoutEl = document.createElement('div');
-    this.stateReadoutEl.className = 'status-badge status-badge--clip';
+    this.stateReadoutEl.className = 'status-badge status-badge--clip ui-hidden';
     this.stateReadoutEl.textContent = 'CLIP: Idle [0f]';
 
     statusStrip.append(
@@ -186,7 +210,7 @@ export class CombatHud {
     this.switchModeBtn = document.createElement('button');
     this.switchModeBtn.type = 'button';
     this.switchModeBtn.className = 'banner-btn';
-    this.switchModeBtn.textContent = 'TRAINING MODE';
+    this.switchModeBtn.textContent = 'MAIN MENU';
     this.switchModeBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       this.switchModeBtn.blur();
@@ -197,19 +221,31 @@ export class CombatHud {
     this.bannerEl.append(this.bannerTitleEl, this.bannerActionsEl);
 
     // Bottom-left PC controls bar
-    const controlsBar = document.createElement('div');
-    controlsBar.className = 'controls-legend';
-    controlsBar.textContent =
-      'WASD MOVE | J M1 x4 (HOLD SPACE: UPPERCUT) | K HEAVY | F/P PARRY-BLOCK | SPACE DASH/EVASIVE | Q LOCK-ON | R AWAKENING';
+    this.controlsBarEl = document.createElement('div');
+    this.controlsBarEl.className = 'controls-legend';
+    this.controlsBarEl.textContent =
+      'WASD MOVE | J M1 x4 (HOLD SPACE: UPPERCUT) | K HEAVY | F/P PARRY-BLOCK | SPACE DASH/EVASIVE | Q LOCK-ON | R AWAKENING | ESC PAUSE';
     this.movesLineEl = document.createElement('span');
     this.movesLineEl.className = 'controls-legend-moves';
-    controlsBar.appendChild(this.movesLineEl);
+    this.controlsBarEl.appendChild(this.movesLineEl);
 
     this.damageLayerEl = document.createElement('div');
     this.damageLayerEl.className = 'damage-layer';
 
-    this.root.append(topBar, statusStrip, this.bannerEl, controlsBar, this.damageLayerEl);
+    this.root.append(topBar, statusStrip, this.bannerEl, this.controlsBarEl, this.damageLayerEl);
     container.appendChild(this.root);
+  }
+
+  public setVisible(visible: boolean): void {
+    this.root.classList.toggle('ui-hidden', !visible);
+  }
+
+  public setTouchMode(touchActive: boolean): void {
+    this.controlsBarEl.classList.toggle('ui-hidden', touchActive);
+  }
+
+  public setDebugVisible(visible: boolean): void {
+    this.stateReadoutEl.classList.toggle('ui-hidden', !visible);
   }
 
   public spawnDamageNumber(ev: DamageEvent): void {

@@ -22,6 +22,8 @@ export interface AdaptiveDprStatus {
   isMobileTier: boolean;
 }
 
+export type RenderResolutionMode = 'auto' | '360p' | '270p';
+
 export interface HybridRenderFrameParams {
   arenaScene: THREE.Scene;
   occluderScene: THREE.Scene;
@@ -261,7 +263,8 @@ export class HybridCelRenderer {
   private readonly compositeScene: THREE.Scene;
   private readonly compositeMaterial: THREE.ShaderMaterial;
 
-  private readonly lowResHeight: number;
+  private lowResHeight: number;
+  private resolutionMode: RenderResolutionMode = 'auto';
   private readonly arenaMaxHeight: number;
   private readonly backgroundColor: THREE.Color;
   private readonly isMobileTier: boolean;
@@ -275,13 +278,13 @@ export class HybridCelRenderer {
   private cssHeight = 1;
 
   constructor(config: HybridCelRendererConfig) {
-    this.lowResHeight = config.lowResHeight ?? 360;
-    this.arenaMaxHeight = config.arenaMaxHeight ?? 720;
-    this.backgroundColor = new THREE.Color(config.backgroundColor ?? 0x6c88ab);
-
     this.isMobileTier =
       typeof window !== 'undefined' &&
       ('ontouchstart' in window || navigator.maxTouchPoints > 0);
+    this.lowResHeight = config.lowResHeight ?? (this.isMobileTier ? 270 : 360);
+    this.arenaMaxHeight = config.arenaMaxHeight ?? 720;
+    this.backgroundColor = new THREE.Color(config.backgroundColor ?? 0x6c88ab);
+
     this.maxDpr = this.isMobileTier ? 1.5 : 2.0;
     this.minDpr = 0.75;
     this.currentDpr = Math.min(window.devicePixelRatio || 1, this.maxDpr);
@@ -429,6 +432,22 @@ export class HybridCelRenderer {
 
   public setBackgroundColor(color: THREE.ColorRepresentation): void {
     this.backgroundColor.set(color);
+  }
+
+  public setResolutionMode(mode: RenderResolutionMode): void {
+    this.resolutionMode = mode;
+    if (mode === '270p') {
+      this.lowResHeight = 270;
+    } else if (mode === '360p') {
+      this.lowResHeight = 360;
+    } else {
+      this.lowResHeight = this.isMobileTier ? 270 : 360;
+    }
+    this.resize(this.cssWidth, this.cssHeight);
+  }
+
+  public getResolutionMode(): RenderResolutionMode {
+    return this.resolutionMode;
   }
 
   /**

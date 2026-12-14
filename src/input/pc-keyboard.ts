@@ -24,6 +24,11 @@ export class PcKeyboardController {
   private readonly pressedKeys = new Set<string>();
   private readonly buffer: BufferedAction[] = [];
   private attached = false;
+  private enabled = true;
+  private virtualMoveX = 0;
+  private virtualMoveZ = 0;
+  private virtualHoldingBlock = false;
+  private virtualHoldingJumpUp = false;
 
   public attach(): void {
     if (this.attached) {
@@ -43,8 +48,43 @@ export class PcKeyboardController {
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('blur', this.handleBlur);
+    this.clearState();
+  }
+
+  public setEnabled(enabled: boolean): void {
+    this.enabled = enabled;
+    if (!enabled) {
+      this.clearState();
+    }
+  }
+
+  public clearState(): void {
     this.pressedKeys.clear();
     this.buffer.length = 0;
+    this.virtualMoveX = 0;
+    this.virtualMoveZ = 0;
+    this.virtualHoldingBlock = false;
+    this.virtualHoldingJumpUp = false;
+  }
+
+  public setVirtualMove(x: number, z: number): void {
+    this.virtualMoveX = Math.max(-1, Math.min(1, x));
+    this.virtualMoveZ = Math.max(-1, Math.min(1, z));
+  }
+
+  public setVirtualBlock(held: boolean): void {
+    this.virtualHoldingBlock = held;
+  }
+
+  public setVirtualJumpUp(held: boolean): void {
+    this.virtualHoldingJumpUp = held;
+  }
+
+  public pushVirtualAction(action: CombatAction): void {
+    if (!this.enabled) {
+      return;
+    }
+    this.buffer.push({ action, remainingFrames: INPUT_BUFFER_FRAMES });
   }
 
   public tickBuffer(): void {
@@ -61,6 +101,9 @@ export class PcKeyboardController {
   }
 
   public consumeAction(action: CombatAction): boolean {
+    if (!this.enabled) {
+      return false;
+    }
     const idx = this.buffer.findIndex((entry) => entry.action === action);
     if (idx === -1) {
       return false;
@@ -70,19 +113,34 @@ export class PcKeyboardController {
   }
 
   public getSnapshot(): InputSnapshot {
-    const moveX = (this.pressedKeys.has('KeyD') ? 1 : 0) - (this.pressedKeys.has('KeyA') ? 1 : 0);
-    const moveZ = (this.pressedKeys.has('KeyS') ? 1 : 0) - (this.pressedKeys.has('KeyW') ? 1 : 0);
+    if (!this.enabled) {
+      return {
+        moveX: 0,
+        moveZ: 0,
+        holdingBlock: false,
+        holdingJumpUp: false,
+        bufferedActions: [],
+      };
+    }
+    const kbX = (this.pressedKeys.has('KeyD') ? 1 : 0) - (this.pressedKeys.has('KeyA') ? 1 : 0);
+    const kbZ = (this.pressedKeys.has('KeyS') ? 1 : 0) - (this.pressedKeys.has('KeyW') ? 1 : 0);
+    const moveX = Math.max(-1, Math.min(1, kbX + this.virtualMoveX));
+    const moveZ = Math.max(-1, Math.min(1, kbZ + this.virtualMoveZ));
 
     return {
       moveX,
       moveZ,
-      holdingBlock: this.pressedKeys.has('KeyF') || this.pressedKeys.has('KeyP'),
-      holdingJumpUp: this.pressedKeys.has('Space'),
+      holdingBlock:
+        this.pressedKeys.has('KeyF') || this.pressedKeys.has('KeyP') || this.virtualHoldingBlock,
+      holdingJumpUp: this.pressedKeys.has('Space') || this.virtualHoldingJumpUp,
       bufferedActions: this.buffer,
     };
   }
 
   public getCameraOrbitDelta(): { x: number; y: number } {
+    if (!this.enabled) {
+      return { x: 0, y: 0 };
+    }
     const x =
       (this.pressedKeys.has('ArrowRight') ? 1 : 0) -
       (this.pressedKeys.has('ArrowLeft') ? 1 : 0);
@@ -93,6 +151,9 @@ export class PcKeyboardController {
   }
 
   private readonly handleKeyDown = (event: KeyboardEvent): void => {
+    if (!this.enabled) {
+      return;
+    }
     if (
       event.code === 'Space' ||
       event.code === 'ArrowUp' ||
@@ -117,6 +178,6 @@ export class PcKeyboardController {
   };
 
   private readonly handleBlur = (): void => {
-    this.pressedKeys.clear();
+    this.clearState();
   };
 }

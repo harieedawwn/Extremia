@@ -37,7 +37,7 @@ export const FIGHTER_ROSTER: Readonly<Record<SandboxFighterId, FighterSpec>> = {
     accentColor: 0xf0704a,
     hairColor: 0xf0704a,
     hairShadowColor: 0xb44425,
-    hairUrl: '/models/hair/hair_kai.glb',
+    hairUrl: './models/hair/hair_kai.glb',
     hairOffsetY: 0.0,
   },
   sora: {
@@ -53,7 +53,7 @@ export const FIGHTER_ROSTER: Readonly<Record<SandboxFighterId, FighterSpec>> = {
     accentColor: 0xf4b8c4,
     hairColor: 0xf4b8c4,
     hairShadowColor: 0xc27b8d,
-    hairUrl: '/models/hair/hair_sora.glb',
+    hairUrl: './models/hair/hair_sora.glb',
     hairOffsetY: 0.0,
   },
   vex: {
@@ -69,7 +69,7 @@ export const FIGHTER_ROSTER: Readonly<Record<SandboxFighterId, FighterSpec>> = {
     accentColor: 0xb8262e,
     hairColor: 0x3a3d45,
     hairShadowColor: 0x202229,
-    hairUrl: '/models/hair/hair_vex.glb',
+    hairUrl: './models/hair/hair_vex.glb',
     hairOffsetY: 0.0,
   },
   dummy: {
