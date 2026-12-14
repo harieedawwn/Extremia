@@ -1,3 +1,9 @@
+export {
+  BotAiController,
+  type BotDecision,
+  type BotObservation,
+  type TrainingDummyMode,
+} from './bot-ai.ts';
 export { EvasiveController } from './evasive.ts';
 export { HitboxSystem } from './hitbox-system.ts';
 export { HitstopController, type HitstopStepResult, type VibrationAxis } from './hitstop.ts';
@@ -8,9 +14,12 @@ export {
 } from './orbit-camera.ts';
 export {
   SandboxCombatController,
+  type CombatMode,
   type DamageEvent,
+  type RoundPhase,
   type SandboxCombatConfig,
   type SandboxHudState,
+  type TrainingSettings,
 } from './sandbox-combat.ts';
 export {
   TeleportSafetyResolver,

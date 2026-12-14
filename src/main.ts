@@ -1,13 +1,20 @@
 import * as THREE from 'three';
+import { COMBAT_ANIMATION_CLIPS } from './animation/index.ts';
 import { createPlayableArena, type PlayableArenaInstance } from './arenas/index.ts';
 import { CombatAudioEngine } from './audio/index.ts';
-import { COMBAT_ANIMATION_CLIPS } from './animation/index.ts';
-import { OrbitCameraController, SandboxCombatController } from './combat/index.ts';
+import {
+  OrbitCameraController,
+  SandboxCombatController,
+  type CombatMode,
+  type TrainingSettings,
+} from './combat/index.ts';
 import {
   FixedLoop,
   GameStateManager,
   type ArenaId,
+  type BotDifficulty,
   type FighterId,
+  type MatchFormat,
 } from './core/index.ts';
 import {
   FighterFactory,
@@ -29,7 +36,7 @@ import {
 import './ui/styles.css';
 import {
   CombatJuiceController,
-  HitVfxPool,
+  ElementalVfxSystem,
   createProceduralVfxDataTexture,
 } from './vfx/index.ts';
 
@@ -54,6 +61,27 @@ function parseArenaId(raw: string | null, fallback: ArenaId): ArenaId {
   return fallback;
 }
 
+function parseMode(raw: string | null, fallback: CombatMode): CombatMode {
+  if (raw === 'training' || raw === 'vs_bot') {
+    return raw;
+  }
+  return fallback;
+}
+
+function parseDifficulty(raw: string | null, fallback: BotDifficulty): BotDifficulty {
+  if (raw === 'easy' || raw === 'normal' || raw === 'hard') {
+    return raw;
+  }
+  return fallback;
+}
+
+function parseFormat(raw: string | null, fallback: MatchFormat): MatchFormat {
+  if (raw === 'bo3' || raw === 'bo1') {
+    return raw;
+  }
+  return fallback;
+}
+
 async function bootstrap(): Promise<void> {
   // 1. Install stale-chunk reload guard before anything else
   installPreloadErrorGuard();
@@ -70,8 +98,14 @@ async function bootstrap(): Promise<void> {
 
   // Read optional initial URL params for deterministic showcase/QA
   const params = new URLSearchParams(window.location.search);
+  let activeMode: CombatMode = parseMode(params.get('mode'), 'training');
+  let activeDifficulty: BotDifficulty = parseDifficulty(params.get('difficulty'), 'normal');
+  let activeFormat: MatchFormat = parseFormat(params.get('format'), 'bo3');
   let activeP1Id: FighterId = parseFighterId(params.get('p1Fighter'), 'kai');
-  let activeP2Id: SandboxFighterId = parseSandboxP2Id(params.get('p2Fighter'), 'dummy');
+  let activeP2Id: SandboxFighterId = parseSandboxP2Id(
+    params.get('p2Fighter'),
+    activeMode === 'vs_bot' ? 'vex' : 'dummy',
+  );
   let activeArenaId: ArenaId = parseArenaId(params.get('arena'), 'city');
 
   // 3. Initialize core managers, audio, input, and procedural 256x256 VFX DataTexture
@@ -123,7 +157,7 @@ async function bootstrap(): Promise<void> {
   });
   fighterScene.add(p1Fighter.root, p2Fighter.root);
 
-  const vfxPool = new HitVfxPool(fighterScene, proceduralVfxTex, 10);
+  const vfxSystem = new ElementalVfxSystem(fighterScene, proceduralVfxTex);
   const juice = new CombatJuiceController();
   const cameraController = new OrbitCameraController({
     camera,
@@ -133,20 +167,34 @@ async function bootstrap(): Promise<void> {
   });
   cameraController.attach();
 
-  const combatHud = new CombatHud(hudRoot);
+  let sandbox: SandboxCombatController;
+  let switcher: SandboxSwitcher;
+
+  const combatHud = new CombatHud(hudRoot, {
+    onRematch: () => {
+      sandbox.rematch();
+    },
+    onSwitchMode: () => {
+      const nextMode: CombatMode = activeMode === 'vs_bot' ? 'training' : 'vs_bot';
+      applyModeChange(nextMode);
+    },
+  });
   const fpsHud = new FpsHud(hudRoot);
 
-  const sandbox = new SandboxCombatController({
+  sandbox = new SandboxCombatController({
     p1: p1Fighter,
     p2: p2Fighter,
     arena,
     keyboard,
     cameraController,
     juice,
-    vfxPool,
+    vfx: vfxSystem,
     audio: audioEngine,
     onDamage: (ev) => combatHud.spawnDamageNumber(ev),
   });
+  sandbox.setBotDifficulty(activeDifficulty);
+  sandbox.setMatchFormat(activeFormat);
+  sandbox.setMode(activeMode);
 
   const handleResize = (): void => {
     const w = window.innerWidth;
@@ -171,7 +219,7 @@ async function bootstrap(): Promise<void> {
 
   // 6. Mandatory 2 genuine renderer.render() Pre-Warm passes behind loading overlay (Rule 01)
   loadingOverlay.setStatus('PRE-WARMING SHADERS...');
-  vfxPool.setPreWarmVisible(true, new THREE.Vector3(0, 1.3, 0));
+  vfxSystem.setPreWarmVisible(true, new THREE.Vector3(0, 1.3, 0));
   celRenderer.preWarm({
     arenaScene: arena.arenaScene,
     occluderScene: arena.occluderScene,
@@ -180,7 +228,7 @@ async function bootstrap(): Promise<void> {
     vfxNoiseTexture: proceduralVfxTex,
     elapsedTimeSec: 0,
   });
-  vfxPool.setPreWarmVisible(false);
+  vfxSystem.setPreWarmVisible(false);
 
   let elapsedSec = 0;
   let lastJuiceState = initialJuice;
@@ -199,12 +247,89 @@ async function bootstrap(): Promise<void> {
     });
   };
 
-  // 7. Live Sandbox Switcher (P1 Fighter / P2 Fighter or Dummy / Arena without page reload)
+  // 7. Live Mode / Bot / Training / Roster / Arena Switcher (zero page reload)
   let swapInFlight = false;
-  const switcher = new SandboxSwitcher(
+
+  const syncSwitcherState = (): void => {
+    const hudState = sandbox.getHudState();
+    switcher.setState({
+      mode: activeMode,
+      botDifficulty: activeDifficulty,
+      matchFormat: activeFormat,
+      training: hudState.training,
+      p1: activeP1Id,
+      p2: activeP2Id,
+      arena: activeArenaId,
+    });
+  };
+
+  const swapP2Fighter = (nextId: SandboxFighterId): void => {
+    if (swapInFlight || nextId === activeP2Id) return;
+    swapInFlight = true;
+    switcher.setBusy(true);
+    void fighterFactory
+      .spawn({ slotId: 'p2', fighterId: nextId, objectIdBase: 40 })
+      .then((nextP2) => {
+        fighterScene.remove(p2Fighter.root);
+        p2Fighter.dispose();
+        p2Fighter = nextP2;
+        activeP2Id = nextId;
+        fighterScene.add(p2Fighter.root);
+        sandbox.swapP2(p2Fighter);
+        syncSwitcherState();
+        combatHud.update(sandbox.getHudState(), camera, 0);
+        renderSingleFrame();
+      })
+      .finally(() => {
+        swapInFlight = false;
+        switcher.setBusy(false);
+      });
+  };
+
+  const applyModeChange = (nextMode: CombatMode): void => {
+    activeMode = nextMode;
+    sandbox.setMode(nextMode);
+    stateManager.setPhase(nextMode === 'training' ? 'TRAINING' : 'IN_MATCH');
+    // Auto-select a real fighter opponent when entering VS Bot from Training Dummy
+    if (nextMode === 'vs_bot' && activeP2Id === 'dummy') {
+      swapP2Fighter(activeP1Id === 'vex' ? 'kai' : 'vex');
+    }
+    syncSwitcherState();
+  };
+
+  switcher = new SandboxSwitcher(
     hudRoot,
-    { p1: activeP1Id, p2: activeP2Id, arena: activeArenaId },
     {
+      mode: activeMode,
+      botDifficulty: activeDifficulty,
+      matchFormat: activeFormat,
+      training: sandbox.getHudState().training,
+      p1: activeP1Id,
+      p2: activeP2Id,
+      arena: activeArenaId,
+    },
+    {
+      onSelectMode: (nextMode) => {
+        if (nextMode === activeMode) return;
+        applyModeChange(nextMode);
+      },
+      onSelectDifficulty: (diff) => {
+        activeDifficulty = diff;
+        sandbox.setBotDifficulty(diff);
+        syncSwitcherState();
+      },
+      onSelectFormat: (format) => {
+        activeFormat = format;
+        sandbox.setMatchFormat(format);
+        syncSwitcherState();
+      },
+      onRematch: () => {
+        sandbox.rematch();
+      },
+      onUpdateTraining: (partial: Partial<TrainingSettings>) => {
+        sandbox.setTrainingSettings(partial);
+        syncSwitcherState();
+      },
       onSelectP1: (nextId) => {
         if (swapInFlight || nextId === activeP1Id) return;
         swapInFlight = true;
@@ -218,7 +343,7 @@ async function bootstrap(): Promise<void> {
             activeP1Id = nextId;
             fighterScene.add(p1Fighter.root);
             sandbox.swapP1(p1Fighter);
-            switcher.setState({ p1: activeP1Id, p2: activeP2Id, arena: activeArenaId });
+            syncSwitcherState();
             combatHud.update(sandbox.getHudState(), camera, 0);
             renderSingleFrame();
           })
@@ -228,26 +353,7 @@ async function bootstrap(): Promise<void> {
           });
       },
       onSelectP2: (nextId) => {
-        if (swapInFlight || nextId === activeP2Id) return;
-        swapInFlight = true;
-        switcher.setBusy(true);
-        void fighterFactory
-          .spawn({ slotId: 'p2', fighterId: nextId, objectIdBase: 40 })
-          .then((nextP2) => {
-            fighterScene.remove(p2Fighter.root);
-            p2Fighter.dispose();
-            p2Fighter = nextP2;
-            activeP2Id = nextId;
-            fighterScene.add(p2Fighter.root);
-            sandbox.swapP2(p2Fighter);
-            switcher.setState({ p1: activeP1Id, p2: activeP2Id, arena: activeArenaId });
-            combatHud.update(sandbox.getHudState(), camera, 0);
-            renderSingleFrame();
-          })
-          .finally(() => {
-            swapInFlight = false;
-            switcher.setBusy(false);
-          });
+        swapP2Fighter(nextId);
       },
       onSelectArena: (nextArenaId) => {
         if (swapInFlight || nextArenaId === activeArenaId) return;
@@ -256,14 +362,14 @@ async function bootstrap(): Promise<void> {
         activeArenaId = nextArenaId;
         celRenderer.setBackgroundColor(arena.backgroundColor);
         sandbox.swapArena(arena);
-        switcher.setState({ p1: activeP1Id, p2: activeP2Id, arena: activeArenaId });
+        syncSwitcherState();
         combatHud.update(sandbox.getHudState(), camera, 0);
         renderSingleFrame();
       },
     },
   );
 
-  // 8. Expose deterministic animation debug hook (Rule 02)
+  // 8. Expose deterministic animation & combat debug hook (Rule 02)
   window.__animDebug = {
     seekFrame: (clipId: string, frame: number) => {
       const ok = sandbox.debugSeekFrame(clipId, frame);
@@ -381,7 +487,9 @@ async function bootstrap(): Promise<void> {
         orbitKeyDeltaY: orbitDelta.y,
       });
 
-      vfxPool.step(frameDt * lastVfxDtScale, camera);
+      const vfxDt = frameDt * lastVfxDtScale;
+      vfxSystem.updateAuras(sandbox.getAuraTargets(), vfxDt);
+      vfxSystem.step(vfxDt, camera);
 
       celRenderer.updateAdaptiveDpr(metrics.frameTimeMs, frameDt);
       renderSingleFrame();
@@ -391,7 +499,7 @@ async function bootstrap(): Promise<void> {
     },
   });
 
-  stateManager.setPhase('IN_MATCH');
+  stateManager.setPhase(activeMode === 'training' ? 'TRAINING' : 'IN_MATCH');
   loadingOverlay.hide();
   loop.start();
 
@@ -400,7 +508,7 @@ async function bootstrap(): Promise<void> {
     keyboard.detach();
     cameraController.detach();
     audioEngine.dispose();
-    vfxPool.dispose();
+    vfxSystem.dispose();
     proceduralVfxTex.dispose();
     p1Fighter.dispose();
     p2Fighter.dispose();

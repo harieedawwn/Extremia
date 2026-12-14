@@ -8,11 +8,16 @@ interface FloatingDamageEntry {
   duration: number;
 }
 
+export interface CombatHudCallbacks {
+  onRematch: () => void;
+  onSwitchMode: () => void;
+}
+
 /**
- * Clean 100% English, zero-emoji Milestone 1 Combat Sandbox HUD:
- * - P1 (KAI) and P2 (TRAINING DUMMY) HP bars (scaleX transform only, zero layout thrash)
- * - Lock-on indicator, combo counter, active clip/frame readout, and floating damage popups
- * - Compact PC controls legend
+ * Clean 100% English, zero-emoji Milestone 4 Combat HUD:
+ * - P1 & P2 HP, Guard, and Awakening bars (scaleX transform only, zero layout thrash)
+ * - Round win pips (BO3 / BO1) & Round/KO/Match Over center banner with Rematch button
+ * - Lock-on indicator, Evasive cooldown, combo counter, active clip/frame readout, floating damage popups
  */
 export class CombatHud {
   private readonly root: HTMLDivElement;
@@ -21,23 +26,35 @@ export class CombatHud {
   private readonly arenaPillEl: HTMLDivElement;
   private readonly p1FillEl: HTMLDivElement;
   private readonly p2FillEl: HTMLDivElement;
+  private readonly p1GuardFillEl: HTMLDivElement;
+  private readonly p2GuardFillEl: HTMLDivElement;
+  private readonly p1AwkFillEl: HTMLDivElement;
+  private readonly p2AwkFillEl: HTMLDivElement;
   private readonly p1HpTextEl: HTMLSpanElement;
   private readonly p2HpTextEl: HTMLSpanElement;
+  private readonly p1PipsEl: HTMLDivElement;
+  private readonly p2PipsEl: HTMLDivElement;
   private readonly lockBadgeEl: HTMLDivElement;
+  private readonly evasiveBadgeEl: HTMLDivElement;
   private readonly comboBadgeEl: HTMLDivElement;
   private readonly stateReadoutEl: HTMLDivElement;
   private readonly movesLineEl: HTMLSpanElement;
-  private lastMovesKey = '';
+  private readonly bannerEl: HTMLDivElement;
+  private readonly bannerTitleEl: HTMLDivElement;
+  private readonly bannerActionsEl: HTMLDivElement;
+  private readonly switchModeBtn: HTMLButtonElement;
   private readonly damageLayerEl: HTMLDivElement;
 
+  private lastMovesKey = '';
+  private lastPipsKey = '';
   private readonly damageEntries: FloatingDamageEntry[] = [];
   private readonly projVec = new THREE.Vector3();
 
-  constructor(container: HTMLElement) {
+  constructor(container: HTMLElement, callbacks?: CombatHudCallbacks) {
     this.root = document.createElement('div');
     this.root.className = 'combat-hud';
 
-    // Top-center fighter HP bars
+    // Top-center fighter HP / Guard / Awakening bars
     const topBar = document.createElement('div');
     topBar.className = 'combat-top-bar';
 
@@ -58,7 +75,25 @@ export class CombatHud {
     this.p1FillEl = document.createElement('div');
     this.p1FillEl.className = 'hp-fill hp-fill--p1';
     p1Track.appendChild(this.p1FillEl);
-    p1Block.append(p1Header, p1Track);
+
+    const p1SubMeters = document.createElement('div');
+    p1SubMeters.className = 'sub-meters';
+    const p1GuardTrack = document.createElement('div');
+    p1GuardTrack.className = 'sub-track';
+    this.p1GuardFillEl = document.createElement('div');
+    this.p1GuardFillEl.className = 'sub-fill sub-fill--guard';
+    p1GuardTrack.appendChild(this.p1GuardFillEl);
+
+    const p1AwkTrack = document.createElement('div');
+    p1AwkTrack.className = 'sub-track';
+    this.p1AwkFillEl = document.createElement('div');
+    this.p1AwkFillEl.className = 'sub-fill sub-fill--awk';
+    p1AwkTrack.appendChild(this.p1AwkFillEl);
+    p1SubMeters.append(p1GuardTrack, p1AwkTrack);
+
+    this.p1PipsEl = document.createElement('div');
+    this.p1PipsEl.className = 'round-pips';
+    p1Block.append(p1Header, p1Track, p1SubMeters, this.p1PipsEl);
 
     this.arenaPillEl = document.createElement('div');
     this.arenaPillEl.className = 'vs-pill';
@@ -81,17 +116,39 @@ export class CombatHud {
     this.p2FillEl = document.createElement('div');
     this.p2FillEl.className = 'hp-fill hp-fill--p2';
     p2Track.appendChild(this.p2FillEl);
-    p2Block.append(p2Header, p2Track);
+
+    const p2SubMeters = document.createElement('div');
+    p2SubMeters.className = 'sub-meters';
+    const p2GuardTrack = document.createElement('div');
+    p2GuardTrack.className = 'sub-track';
+    this.p2GuardFillEl = document.createElement('div');
+    this.p2GuardFillEl.className = 'sub-fill sub-fill--guard';
+    p2GuardTrack.appendChild(this.p2GuardFillEl);
+
+    const p2AwkTrack = document.createElement('div');
+    p2AwkTrack.className = 'sub-track';
+    this.p2AwkFillEl = document.createElement('div');
+    this.p2AwkFillEl.className = 'sub-fill sub-fill--awk';
+    p2AwkTrack.appendChild(this.p2AwkFillEl);
+    p2SubMeters.append(p2GuardTrack, p2AwkTrack);
+
+    this.p2PipsEl = document.createElement('div');
+    this.p2PipsEl.className = 'round-pips round-pips--right';
+    p2Block.append(p2Header, p2Track, p2SubMeters, this.p2PipsEl);
 
     topBar.append(p1Block, this.arenaPillEl, p2Block);
 
-    // Status strip (Lock-on badge + Combo counter + Clip readout)
+    // Status strip (Lock-on + Evasive CD + Combo + Clip readout)
     const statusStrip = document.createElement('div');
     statusStrip.className = 'combat-status-strip';
 
     this.lockBadgeEl = document.createElement('div');
     this.lockBadgeEl.className = 'status-badge status-badge--lock';
     this.lockBadgeEl.textContent = 'LOCK-ON: OFF';
+
+    this.evasiveBadgeEl = document.createElement('div');
+    this.evasiveBadgeEl.className = 'status-badge status-badge--evasive';
+    this.evasiveBadgeEl.textContent = 'EVASIVE: READY';
 
     this.comboBadgeEl = document.createElement('div');
     this.comboBadgeEl.className = 'status-badge status-badge--combo status-badge--hidden';
@@ -101,13 +158,49 @@ export class CombatHud {
     this.stateReadoutEl.className = 'status-badge status-badge--clip';
     this.stateReadoutEl.textContent = 'CLIP: Idle [0f]';
 
-    statusStrip.append(this.lockBadgeEl, this.comboBadgeEl, this.stateReadoutEl);
+    statusStrip.append(
+      this.lockBadgeEl,
+      this.evasiveBadgeEl,
+      this.comboBadgeEl,
+      this.stateReadoutEl,
+    );
+
+    // Center Round / KO / Match Over Banner
+    this.bannerEl = document.createElement('div');
+    this.bannerEl.className = 'round-banner round-banner--hidden';
+    this.bannerTitleEl = document.createElement('div');
+    this.bannerTitleEl.className = 'round-banner-title';
+    this.bannerActionsEl = document.createElement('div');
+    this.bannerActionsEl.className = 'round-banner-actions round-banner-actions--hidden';
+
+    const rematchBtn = document.createElement('button');
+    rematchBtn.type = 'button';
+    rematchBtn.className = 'banner-btn banner-btn--primary';
+    rematchBtn.textContent = 'REMATCH';
+    rematchBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      rematchBtn.blur();
+      callbacks?.onRematch();
+    });
+
+    this.switchModeBtn = document.createElement('button');
+    this.switchModeBtn.type = 'button';
+    this.switchModeBtn.className = 'banner-btn';
+    this.switchModeBtn.textContent = 'TRAINING MODE';
+    this.switchModeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.switchModeBtn.blur();
+      callbacks?.onSwitchMode();
+    });
+
+    this.bannerActionsEl.append(rematchBtn, this.switchModeBtn);
+    this.bannerEl.append(this.bannerTitleEl, this.bannerActionsEl);
 
     // Bottom-left PC controls bar
     const controlsBar = document.createElement('div');
     controlsBar.className = 'controls-legend';
     controlsBar.textContent =
-      'WASD MOVE | J M1 x4 (HOLD SPACE: UPPERCUT) | K HEAVY | F/P BLOCK | SPACE DASH / EVASIVE | Q LOCK-ON | [ ] STEP FRAME';
+      'WASD MOVE | J M1 x4 (HOLD SPACE: UPPERCUT) | K HEAVY | F/P PARRY-BLOCK | SPACE DASH/EVASIVE | Q LOCK-ON | R AWAKENING';
     this.movesLineEl = document.createElement('span');
     this.movesLineEl.className = 'controls-legend-moves';
     controlsBar.appendChild(this.movesLineEl);
@@ -115,39 +208,70 @@ export class CombatHud {
     this.damageLayerEl = document.createElement('div');
     this.damageLayerEl.className = 'damage-layer';
 
-    this.root.append(topBar, statusStrip, controlsBar, this.damageLayerEl);
+    this.root.append(topBar, statusStrip, this.bannerEl, controlsBar, this.damageLayerEl);
     container.appendChild(this.root);
   }
 
   public spawnDamageNumber(ev: DamageEvent): void {
     const el = document.createElement('div');
     el.className = ev.isHeavy ? 'damage-number damage-number--heavy' : 'damage-number';
-    el.textContent = `-${ev.amount}`;
+    el.textContent = ev.label ?? `-${ev.amount}`;
     this.damageLayerEl.appendChild(el);
 
     this.damageEntries.push({
       el,
       worldPos: ev.worldPos.clone(),
       age: 0,
-      duration: 0.72,
+      duration: 0.78,
     });
   }
 
   public update(state: SandboxHudState, camera: THREE.Camera, dtSec: number): void {
     const p1Ratio = Math.max(0, Math.min(state.p1Hp / Math.max(state.maxHp, 1), 1));
     const p2Ratio = Math.max(0, Math.min(state.p2Hp / Math.max(state.maxHp, 1), 1));
+    const p1GuardRatio = Math.max(0, Math.min(state.p1Guard / Math.max(state.maxGuard, 1), 1));
+    const p2GuardRatio = Math.max(0, Math.min(state.p2Guard / Math.max(state.maxGuard, 1), 1));
+    const p1AwkRatio = Math.max(0, Math.min(state.p1Awakening / 100, 1));
+    const p2AwkRatio = Math.max(0, Math.min(state.p2Awakening / 100, 1));
 
     this.p1NameEl.textContent = `P1 // ${state.p1Name}`;
-    this.p2NameEl.textContent = `P2 // ${state.p2Name}`;
-    this.arenaPillEl.textContent = state.arenaName;
+    this.p2NameEl.textContent =
+      state.mode === 'vs_bot'
+        ? `BOT (${state.botDifficulty.toUpperCase()}) // ${state.p2Name}`
+        : `P2 // ${state.p2Name}`;
+    this.arenaPillEl.textContent =
+      state.mode === 'vs_bot' ? `R${state.roundNumber} ${state.matchFormat.toUpperCase()}` : state.arenaName;
 
     this.p1FillEl.style.transform = `scaleX(${p1Ratio.toFixed(4)})`;
     this.p2FillEl.style.transform = `scaleX(${p2Ratio.toFixed(4)})`;
+    this.p1GuardFillEl.style.transform = `scaleX(${p1GuardRatio.toFixed(4)})`;
+    this.p2GuardFillEl.style.transform = `scaleX(${p2GuardRatio.toFixed(4)})`;
+    this.p1AwkFillEl.style.transform = `scaleX(${p1AwkRatio.toFixed(4)})`;
+    this.p2AwkFillEl.style.transform = `scaleX(${p2AwkRatio.toFixed(4)})`;
+    this.p1AwkFillEl.classList.toggle('sub-fill--awk-ready', state.p1Awakening >= 100 || state.p1Awakened);
+    this.p2AwkFillEl.classList.toggle('sub-fill--awk-ready', state.p2Awakening >= 100 || state.p2Awakened);
+
     this.p1HpTextEl.textContent = `${state.p1Hp} / ${state.maxHp}`;
     this.p2HpTextEl.textContent = `${state.p2Hp} / ${state.maxHp}`;
 
+    // Round win pips (only shown in VS Bot mode)
+    const pipsKey = `${state.mode}:${state.roundsToWin}:${state.p1RoundsWon}:${state.p2RoundsWon}`;
+    if (pipsKey !== this.lastPipsKey) {
+      this.lastPipsKey = pipsKey;
+      this.renderPips(this.p1PipsEl, state.mode === 'vs_bot' ? state.roundsToWin : 0, state.p1RoundsWon);
+      this.renderPips(this.p2PipsEl, state.mode === 'vs_bot' ? state.roundsToWin : 0, state.p2RoundsWon);
+    }
+
     this.lockBadgeEl.textContent = state.lockedOn ? 'LOCK-ON: ACTIVE' : 'LOCK-ON: OFF';
     this.lockBadgeEl.classList.toggle('status-badge--active', state.lockedOn);
+
+    if (state.p1EvasiveCd > 0.05) {
+      this.evasiveBadgeEl.textContent = `EVASIVE: ${Math.ceil(state.p1EvasiveCd)}S`;
+      this.evasiveBadgeEl.classList.remove('status-badge--active');
+    } else {
+      this.evasiveBadgeEl.textContent = 'EVASIVE: READY';
+      this.evasiveBadgeEl.classList.add('status-badge--active');
+    }
 
     if (state.comboCount > 0) {
       this.comboBadgeEl.textContent = `${state.comboCount} HIT COMBO`;
@@ -156,13 +280,20 @@ export class CombatHud {
       this.comboBadgeEl.classList.add('status-badge--hidden');
     }
 
-    const movesKey = state.p1Moveset ? state.p1Moveset.awakening : 'none';
+    // Moveset + live cooldowns readout
+    const cdSig = state.p1SpecialCds.map((c) => Math.ceil(c)).join(',');
+    const awkTag = state.p1Awakened ? 'ACTIVE' : state.p1Awakening >= 100 ? 'READY' : `${state.p1Awakening}%`;
+    const movesKey = `${state.p1Moveset ? state.p1Moveset.awakening : 'none'}|${cdSig}|${awkTag}`;
     if (movesKey !== this.lastMovesKey) {
       this.lastMovesKey = movesKey;
       this.movesLineEl.textContent = state.p1Moveset
         ? [
-            ...state.p1Moveset.specials.map((id, i) => `${i + 1} ${formatMoveName(id)}`),
-            `R ${formatMoveName(state.p1Moveset.awakening)}`,
+            ...state.p1Moveset.specials.map((id, i) => {
+              const cd = Math.ceil(state.p1SpecialCds[i] ?? 0);
+              const name = formatMoveName(id);
+              return cd > 0 ? `${i + 1} ${name} (${cd}s)` : `${i + 1} ${name}`;
+            }),
+            `R ${formatMoveName(state.p1Moveset.awakening)} [${awkTag}]`,
           ].join('  |  ')
         : '';
     }
@@ -170,7 +301,16 @@ export class CombatHud {
     const modeTag = state.debugFrozen ? ' [SEEK]' : '';
     this.stateReadoutEl.textContent = `CLIP: ${state.p1ClipId} [${state.p1Frame}f]${modeTag}`;
 
-    // Project and animate floating damage numbers using strictly transform + opacity
+    // Round / KO / Match Over Banner
+    const showBanner = state.mode === 'vs_bot' && state.roundBannerText.length > 0;
+    this.bannerEl.classList.toggle('round-banner--hidden', !showBanner);
+    if (showBanner) {
+      this.bannerTitleEl.textContent = state.roundBannerText;
+      const isMatchOver = state.roundPhase === 'MATCH_OVER';
+      this.bannerActionsEl.classList.toggle('round-banner-actions--hidden', !isMatchOver);
+    }
+
+    // Floating damage numbers (strictly transform + opacity)
     const w = window.innerWidth;
     const h = window.innerHeight;
     for (let i = this.damageEntries.length - 1; i >= 0; i--) {
@@ -186,7 +326,7 @@ export class CombatHud {
       }
 
       this.projVec.copy(entry.worldPos);
-      this.projVec.y += t * 0.75;
+      this.projVec.y += t * 0.78;
       this.projVec.project(camera);
 
       const sx = (this.projVec.x * 0.5 + 0.5) * w;
@@ -206,9 +346,17 @@ export class CombatHud {
     this.damageEntries.length = 0;
     this.root.remove();
   }
+
+  private renderPips(container: HTMLDivElement, total: number, won: number): void {
+    container.textContent = '';
+    for (let i = 0; i < total; i++) {
+      const pip = document.createElement('span');
+      pip.className = i < won ? 'round-pip round-pip--won' : 'round-pip';
+      container.appendChild(pip);
+    }
+  }
 }
 
-/** 'Kai_S1_EmberDash' -> 'EMBER DASH', 'Vex_Awakening_CrimsonDomain' -> 'CRIMSON DOMAIN'. */
 function formatMoveName(clipId: string): string {
   const parts = clipId.split('_');
   const name = parts.slice(2).join(' ') || clipId;

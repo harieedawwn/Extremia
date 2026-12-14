@@ -1,4 +1,5 @@
-import type { ArenaId, FighterId } from '../core/game-state.ts';
+import type { CombatMode, TrainingDummyMode, TrainingSettings } from '../combat/index.ts';
+import type { ArenaId, BotDifficulty, FighterId, MatchFormat } from '../core/game-state.ts';
 import {
   FIGHTER_ROSTER,
   MVP_FIGHTER_IDS,
@@ -7,38 +8,118 @@ import {
 } from '../fighters/roster.ts';
 
 export interface SandboxSwitcherCallbacks {
+  onSelectMode: (mode: CombatMode) => void;
+  onSelectDifficulty: (diff: BotDifficulty) => void;
+  onSelectFormat: (format: MatchFormat) => void;
+  onRematch: () => void;
+  onUpdateTraining: (partial: Partial<TrainingSettings>) => void;
   onSelectP1: (fighterId: FighterId) => void;
   onSelectP2: (fighterId: SandboxFighterId) => void;
   onSelectArena: (arenaId: ArenaId) => void;
 }
 
 export interface SandboxSwitcherState {
+  mode: CombatMode;
+  botDifficulty: BotDifficulty;
+  matchFormat: MatchFormat;
+  training: TrainingSettings;
   p1: FighterId;
   p2: SandboxFighterId;
   arena: ArenaId;
 }
 
 /**
- * Clean, minimal 100% English, zero-emoji top-right switcher bar allowing live
- * swapping of P1 fighter (Kai / Sora / Vex), P2 dummy/opponent, and Arena (City / Open Plains)
- * without page reload. Animates strictly transform & opacity.
+ * Clean, minimal 100% English, zero-emoji top-right switcher bar:
+ * - Mode (TRAINING / VS BOT)
+ * - VS Bot controls (EASY / NORMAL / HARD, BO3 / BO1, RESET)
+ * - Training toggles (Dummy STAND / BLOCK / COUNTER, REGEN, NO CD)
+ * - Live fighter (Kai / Sora / Vex) & Arena (City / Open Plains) switchers
  */
 export class SandboxSwitcher {
   private readonly root: HTMLElement;
+  private readonly modeButtons = new Map<CombatMode, HTMLButtonElement>();
+  private readonly diffRow: HTMLDivElement;
+  private readonly diffButtons = new Map<BotDifficulty, HTMLButtonElement>();
+  private readonly formatRow: HTMLDivElement;
+  private readonly formatButtons = new Map<MatchFormat, HTMLButtonElement>();
+  private readonly dummyRow: HTMLDivElement;
+  private readonly dummyButtons = new Map<TrainingDummyMode, HTMLButtonElement>();
+  private readonly trainToggleRow: HTMLDivElement;
+  private readonly regenBtn: HTMLButtonElement;
+  private readonly noCdBtn: HTMLButtonElement;
   private readonly p1Buttons = new Map<FighterId, HTMLButtonElement>();
   private readonly p2Buttons = new Map<SandboxFighterId, HTMLButtonElement>();
   private readonly arenaButtons = new Map<ArenaId, HTMLButtonElement>();
+
+  private currentTraining: TrainingSettings;
 
   constructor(
     container: HTMLElement,
     initial: SandboxSwitcherState,
     callbacks: SandboxSwitcherCallbacks,
   ) {
+    this.currentTraining = { ...initial.training };
     this.root = document.createElement('nav');
     this.root.className = 'sandbox-switcher';
-    this.root.setAttribute('aria-label', 'Sandbox Roster and Arena Switcher');
+    this.root.setAttribute('aria-label', 'Match Mode, Roster, and Arena Switcher');
 
-    // Row 1: P1 Fighter
+    // Mode Row
+    const modeRow = this.createRow('MODE');
+    for (const m of [
+      { id: 'training' as const, label: 'TRAINING' },
+      { id: 'vs_bot' as const, label: 'VS BOT' },
+    ]) {
+      const btn = this.createButton(m.label, () => callbacks.onSelectMode(m.id));
+      btn.dataset['switcherMode'] = m.id;
+      this.modeButtons.set(m.id, btn);
+      modeRow.appendChild(btn);
+    }
+
+    // VS Bot Difficulty Row
+    this.diffRow = this.createRow('BOT');
+    for (const d of ['easy', 'normal', 'hard'] as const) {
+      const btn = this.createButton(d.toUpperCase(), () => callbacks.onSelectDifficulty(d));
+      btn.dataset['switcherDiff'] = d;
+      this.diffButtons.set(d, btn);
+      this.diffRow.appendChild(btn);
+    }
+
+    // VS Bot Format + Rematch Row
+    this.formatRow = this.createRow('MATCH');
+    for (const f of ['bo3', 'bo1'] as const) {
+      const btn = this.createButton(f.toUpperCase(), () => callbacks.onSelectFormat(f));
+      btn.dataset['switcherFormat'] = f;
+      this.formatButtons.set(f, btn);
+      this.formatRow.appendChild(btn);
+    }
+    const resetBtn = this.createButton('RESET', () => callbacks.onRematch());
+    resetBtn.dataset['switcherReset'] = 'true';
+    this.formatRow.appendChild(resetBtn);
+
+    // Training Dummy Behavior Row
+    this.dummyRow = this.createRow('DUMMY');
+    for (const dm of ['stand', 'block', 'counter'] as const) {
+      const btn = this.createButton(dm.toUpperCase(), () =>
+        callbacks.onUpdateTraining({ dummyMode: dm }),
+      );
+      btn.dataset['switcherDummy'] = dm;
+      this.dummyButtons.set(dm, btn);
+      this.dummyRow.appendChild(btn);
+    }
+
+    // Training Toggles Row
+    this.trainToggleRow = this.createRow('TRAIN');
+    this.regenBtn = this.createButton('AUTO-REGEN', () =>
+      callbacks.onUpdateTraining({ autoRegen: !this.currentTraining.autoRegen }),
+    );
+    this.regenBtn.dataset['switcherRegen'] = 'true';
+    this.noCdBtn = this.createButton('NO CD / ULT', () =>
+      callbacks.onUpdateTraining({ noCooldown: !this.currentTraining.noCooldown }),
+    );
+    this.noCdBtn.dataset['switcherNocd'] = 'true';
+    this.trainToggleRow.append(this.regenBtn, this.noCdBtn);
+
+    // P1 Fighter Row
     const p1Row = this.createRow('P1');
     for (const id of MVP_FIGHTER_IDS) {
       const btn = this.createButton(FIGHTER_ROSTER[id].name, () => callbacks.onSelectP1(id));
@@ -47,7 +128,7 @@ export class SandboxSwitcher {
       p1Row.appendChild(btn);
     }
 
-    // Row 2: P2 Dummy / Opponent
+    // P2 Fighter / Dummy Row
     const p2Row = this.createRow('P2');
     for (const id of SANDBOX_P2_IDS) {
       const label = id === 'dummy' ? 'DUMMY' : FIGHTER_ROSTER[id].name;
@@ -57,25 +138,67 @@ export class SandboxSwitcher {
       p2Row.appendChild(btn);
     }
 
-    // Row 3: Arena
+    // Arena Row
     const arenaRow = this.createRow('ARENA');
-    const arenas: readonly { id: ArenaId; label: string }[] = [
-      { id: 'city', label: 'CITY' },
-      { id: 'plains', label: 'OPEN PLAINS' },
-    ];
-    for (const a of arenas) {
+    for (const a of [
+      { id: 'city' as const, label: 'CITY' },
+      { id: 'plains' as const, label: 'OPEN PLAINS' },
+    ]) {
       const btn = this.createButton(a.label, () => callbacks.onSelectArena(a.id));
       btn.dataset['switcherArena'] = a.id;
       this.arenaButtons.set(a.id, btn);
       arenaRow.appendChild(btn);
     }
 
-    this.root.append(p1Row, p2Row, arenaRow);
+    this.root.append(
+      modeRow,
+      this.diffRow,
+      this.formatRow,
+      this.dummyRow,
+      this.trainToggleRow,
+      p1Row,
+      p2Row,
+      arenaRow,
+    );
     container.appendChild(this.root);
     this.setState(initial);
   }
 
   public setState(state: SandboxSwitcherState): void {
+    this.currentTraining = { ...state.training };
+
+    for (const [id, btn] of this.modeButtons) {
+      const active = id === state.mode;
+      btn.classList.toggle('switcher-btn--active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    }
+
+    const isVsBot = state.mode === 'vs_bot';
+    this.diffRow.classList.toggle('switcher-row--hidden', !isVsBot);
+    this.formatRow.classList.toggle('switcher-row--hidden', !isVsBot);
+    this.dummyRow.classList.toggle('switcher-row--hidden', isVsBot);
+    this.trainToggleRow.classList.toggle('switcher-row--hidden', isVsBot);
+
+    for (const [id, btn] of this.diffButtons) {
+      const active = id === state.botDifficulty;
+      btn.classList.toggle('switcher-btn--active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    }
+    for (const [id, btn] of this.formatButtons) {
+      const active = id === state.matchFormat;
+      btn.classList.toggle('switcher-btn--active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    }
+    for (const [id, btn] of this.dummyButtons) {
+      const active = id === state.training.dummyMode;
+      btn.classList.toggle('switcher-btn--active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    }
+    this.regenBtn.classList.toggle('switcher-btn--active', state.training.autoRegen);
+    this.regenBtn.setAttribute('aria-pressed', String(state.training.autoRegen));
+    this.noCdBtn.classList.toggle('switcher-btn--active', state.training.noCooldown);
+    this.noCdBtn.setAttribute('aria-pressed', String(state.training.noCooldown));
+
     for (const [id, btn] of this.p1Buttons) {
       const active = id === state.p1;
       btn.classList.toggle('switcher-btn--active', active);

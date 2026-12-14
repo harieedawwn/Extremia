@@ -4,17 +4,22 @@ export interface SfxLayerOptions {
   gain?: number;
 }
 
+export type AudioElement = 'fire' | 'frost' | 'void' | 'neutral';
+
 /**
- * Pure Web Audio API combat audio engine stub:
- * - Unlocks AudioContext.resume() on first pointerdown.
- * - Routes all SFX through a master DynamicsCompressorNode to prevent multi-hit clipping.
- * - Never uses HTML5 Audio elements for combat SFX.
+ * Pure Web Audio API Procedural Combat Audio Engine (Milestone 4):
+ * - Zero external audio files, zero `html5: true` HTMLAudioElement usage.
+ * - Unlocks AudioContext.resume() on first pointerdown/keydown.
+ * - Routes all SFX through a master DynamicsCompressorNode to prevent clipping.
+ * - Uses a single pre-baked white noise buffer + soft wave-shaper curve for 0-asset layered SFX.
  */
 export class CombatAudioEngine {
   private context: AudioContext | null = null;
   private compressor: DynamicsCompressorNode | null = null;
   private sfxBus: GainNode | null = null;
   private bgmBus: GainNode | null = null;
+  private noiseBuffer: AudioBuffer | null = null;
+  private distortionCurve: Float32Array<ArrayBuffer> | null = null;
   private unlocked = false;
 
   public attachUnlockListener(): void {
@@ -32,19 +37,18 @@ export class CombatAudioEngine {
     return 1 + (Math.random() * 2 - 1) * jitter;
   }
 
-  /** Synthesizes a punchy zero-asset Web Audio combat SFX routed through DynamicsCompressorNode. */
+  /** Legacy helper kept for compatibility; routes through DynamicsCompressorNode. */
   public playCombatTone(
     freqHz: number,
     durationSec = 0.08,
     waveform: OscillatorType = 'triangle',
     gainPeak = 0.22,
   ): void {
-    if (!this.context || !this.sfxBus || !this.unlocked) {
-      return;
-    }
-    const now = this.context.currentTime;
-    const osc = this.context.createOscillator();
-    const env = this.context.createGain();
+    if (!this.isReady()) return;
+    const ctx = this.context!;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const env = ctx.createGain();
     const jitteredFreq = freqHz * this.computeJitteredRate();
 
     osc.type = waveform;
@@ -56,9 +60,202 @@ export class CombatAudioEngine {
     env.gain.exponentialRampToValueAtTime(0.0001, now + durationSec);
 
     osc.connect(env);
-    env.connect(this.sfxBus);
+    env.connect(this.sfxBus!);
     osc.start(now);
-    osc.stop(now + durationSec + 0.01);
+    osc.stop(now + durationSec + 0.015);
+  }
+
+  /** Layered light punch/kick impact: crisp transient slap + tight mid-low punch thump. */
+  public playLightHit(): void {
+    if (!this.isReady()) return;
+    const rate = this.computeJitteredRate();
+    this.playOscDrop(190 * rate, 62, 0.085, 'triangle', 0.26);
+    this.playFilteredNoise(0.055, 'bandpass', 1750 * rate, 1.8, 0.18);
+  }
+
+  /** Layered heavy impact: punchy low sub-thump + mid crack + crisp noise burst. */
+  public playHeavyHit(): void {
+    if (!this.isReady()) return;
+    const rate = this.computeJitteredRate();
+    this.playOscDrop(135 * rate, 36, 0.16, 'sine', 0.36);
+    this.playOscDrop(280 * rate, 88, 0.1, 'sawtooth', 0.16);
+    this.playFilteredNoise(0.11, 'bandpass', 1200 * rate, 1.2, 0.28);
+  }
+
+  /** Guarded/blocked hit: dull wood-like muted thud. */
+  public playBlockHit(): void {
+    if (!this.isReady()) return;
+    const rate = this.computeJitteredRate();
+    this.playOscDrop(240 * rate, 110, 0.07, 'square', 0.13);
+    this.playFilteredNoise(0.045, 'lowpass', 720 * rate, 1.0, 0.14);
+  }
+
+  /** Swing / air whoosh (light or heavy). */
+  public playWhoosh(heavy = false): void {
+    if (!this.isReady()) return;
+    const ctx = this.context!;
+    const now = ctx.currentTime;
+    const rate = this.computeJitteredRate();
+    const dur = heavy ? 0.14 : 0.085;
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer!;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.Q.value = heavy ? 2.2 : 1.6;
+    filter.frequency.setValueAtTime((heavy ? 700 : 1200) * rate, now);
+    filter.frequency.exponentialRampToValueAtTime((heavy ? 240 : 480) * rate, now + dur);
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.linearRampToValueAtTime(heavy ? 0.22 : 0.13, now + dur * 0.25);
+    env.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    src.connect(filter);
+    filter.connect(env);
+    env.connect(this.sfxBus!);
+    src.start(now);
+    src.stop(now + dur + 0.01);
+  }
+
+  /** High-speed FlashStep dash / teleport air cut. */
+  public playDashWhoosh(): void {
+    if (!this.isReady()) return;
+    const rate = this.computeJitteredRate();
+    this.playWhoosh(false);
+    this.playOscDrop(540 * rate, 180, 0.11, 'triangle', 0.12);
+  }
+
+  /** Subtle sprint footstep thud. */
+  public playFootstep(): void {
+    if (!this.isReady()) return;
+    const rate = this.computeJitteredRate();
+    this.playOscDrop(115 * rate, 48, 0.04, 'sine', 0.07);
+  }
+
+  /** 4-frame Perfect Parry: bright metallic harmonic ring + sharp high transient. */
+  public playParryPing(): void {
+    if (!this.isReady()) return;
+    const rate = this.computeJitteredRate({ pitchJitter: 0.05 });
+    // Inharmonic metallic partials
+    this.playBellPartial(1480 * rate, 0.26, 0.22);
+    this.playBellPartial(2310 * rate, 0.22, 0.16);
+    this.playBellPartial(3490 * rate, 0.15, 0.1);
+    this.playFilteredNoise(0.035, 'highpass', 3200, 1.0, 0.16);
+  }
+
+  /** Guard Break shatter: crystalline crack + descending sub collapse. */
+  public playGuardBreak(): void {
+    if (!this.isReady()) return;
+    const rate = this.computeJitteredRate();
+    this.playOscDrop(160 * rate, 38, 0.28, 'sawtooth', 0.28);
+    this.playFilteredNoise(0.22, 'highpass', 1800 * rate, 1.4, 0.3);
+    this.playBellPartial(1950 * rate, 0.14, 0.12);
+    this.playBellPartial(2780 * rate, 0.11, 0.09);
+  }
+
+  /** Evasive Cancel radial burst. */
+  public playEvasiveBurst(): void {
+    if (!this.isReady()) return;
+    const rate = this.computeJitteredRate();
+    this.playOscDrop(680 * rate, 190, 0.16, 'triangle', 0.2);
+    this.playFilteredNoise(0.14, 'bandpass', 2200 * rate, 1.4, 0.2);
+  }
+
+  /** Kai Fire crackle + warm roaring flare. */
+  public playFireCrackle(): void {
+    if (!this.isReady()) return;
+    const rate = this.computeJitteredRate();
+    this.playFilteredNoise(0.2, 'bandpass', 880 * rate, 0.9, 0.24);
+    this.playFilteredNoise(0.12, 'highpass', 2800 * rate, 2.0, 0.14);
+    this.playOscDrop(180 * rate, 75, 0.18, 'sawtooth', 0.12);
+  }
+
+  /** Sora Frost shimmering crystalline chime. */
+  public playFrostChime(): void {
+    if (!this.isReady()) return;
+    const rate = this.computeJitteredRate({ pitchJitter: 0.06 });
+    this.playBellPartial(1760 * rate, 0.22, 0.15);
+    this.playBellPartial(2637 * rate, 0.2, 0.12);
+    this.playBellPartial(3520 * rate, 0.16, 0.09);
+    this.playFilteredNoise(0.09, 'highpass', 4200, 1.2, 0.08);
+  }
+
+  /** Vex Void ominous bass hum. */
+  public playVoidHum(): void {
+    if (!this.isReady()) return;
+    const rate = this.computeJitteredRate({ pitchJitter: 0.05 });
+    this.playOscDrop(92 * rate, 46, 0.26, 'sawtooth', 0.2);
+    this.playOscDrop(96 * rate, 49, 0.26, 'sine', 0.22);
+    this.playFilteredNoise(0.16, 'lowpass', 420, 2.5, 0.16);
+  }
+
+  /**
+   * Signature Vex Black Flash: punchy bass-crack wave-shaper distortion impact
+   * + high crimson lightning snap + brief BGM duck.
+   */
+  public playBlackFlash(): void {
+    if (!this.isReady()) return;
+    const ctx = this.context!;
+    const now = ctx.currentTime;
+    const rate = this.computeJitteredRate({ pitchJitter: 0.05 });
+
+    // 1. Distorted sub-bass bass-crack drop through WaveShaperNode
+    const osc = ctx.createOscillator();
+    const shaper = ctx.createWaveShaper();
+    shaper.curve = this.distortionCurve!;
+    shaper.oversample = '2x';
+
+    const env = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(145 * rate, now);
+    osc.frequency.exponentialRampToValueAtTime(28, now + 0.34);
+
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.linearRampToValueAtTime(0.45, now + 0.006);
+    env.gain.exponentialRampToValueAtTime(0.0001, now + 0.36);
+
+    osc.connect(shaper);
+    shaper.connect(env);
+    env.connect(this.sfxBus!);
+    osc.start(now);
+    osc.stop(now + 0.38);
+
+    // 2. Jagged crimson lightning crack
+    this.playFilteredNoise(0.18, 'bandpass', 2400 * rate, 1.5, 0.35);
+    this.playBellPartial(980 * rate, 0.14, 0.16);
+    this.duckBgm(0.55, 0.2);
+  }
+
+  /** Elemental Awakening activation roar + BGM duck. */
+  public playAwakeningRoar(element: AudioElement = 'neutral'): void {
+    if (!this.isReady()) return;
+    const rate = this.computeJitteredRate({ pitchJitter: 0.05 });
+    this.playOscDrop(110 * rate, 38, 0.45, 'sawtooth', 0.28);
+    if (element === 'fire') {
+      this.playFireCrackle();
+    } else if (element === 'frost') {
+      this.playFrostChime();
+    } else if (element === 'void') {
+      this.playVoidHum();
+    }
+    this.duckBgm(0.65, 0.2);
+  }
+
+  /** Subtle clean synth cue for Round Start / KO / Match Win. */
+  public playRoundCue(kind: 'start' | 'ko' | 'win'): void {
+    if (!this.isReady()) return;
+    if (kind === 'start') {
+      this.playBellPartial(523.25, 0.18, 0.14);
+      this.playBellPartial(783.99, 0.22, 0.14);
+    } else if (kind === 'ko') {
+      this.playOscDrop(140, 32, 0.38, 'sine', 0.34);
+      this.playFilteredNoise(0.24, 'lowpass', 600, 1.0, 0.24);
+    } else {
+      this.playBellPartial(587.33, 0.22, 0.14);
+      this.playBellPartial(880, 0.28, 0.14);
+      this.playBellPartial(1174.66, 0.35, 0.12);
+    }
   }
 
   /** Briefly ducks BGM during Awakening or Black Flash impacts. */
@@ -81,8 +278,88 @@ export class CombatAudioEngine {
       this.compressor = null;
       this.sfxBus = null;
       this.bgmBus = null;
+      this.noiseBuffer = null;
+      this.distortionCurve = null;
       this.unlocked = false;
     }
+  }
+
+  private isReady(): boolean {
+    return Boolean(this.context && this.sfxBus && this.noiseBuffer && this.unlocked);
+  }
+
+  private playOscDrop(
+    startHz: number,
+    endHz: number,
+    durationSec: number,
+    waveform: OscillatorType,
+    gainPeak: number,
+  ): void {
+    const ctx = this.context!;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const env = ctx.createGain();
+
+    osc.type = waveform;
+    osc.frequency.setValueAtTime(Math.max(20, startHz), now);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(20, endHz), now + durationSec);
+
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.linearRampToValueAtTime(gainPeak, now + 0.006);
+    env.gain.exponentialRampToValueAtTime(0.0001, now + durationSec);
+
+    osc.connect(env);
+    env.connect(this.sfxBus!);
+    osc.start(now);
+    osc.stop(now + durationSec + 0.015);
+  }
+
+  private playBellPartial(freqHz: number, durationSec: number, gainPeak: number): void {
+    const ctx = this.context!;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const env = ctx.createGain();
+
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freqHz, now);
+
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.linearRampToValueAtTime(gainPeak, now + 0.004);
+    env.gain.exponentialRampToValueAtTime(0.0001, now + durationSec);
+
+    osc.connect(env);
+    env.connect(this.sfxBus!);
+    osc.start(now);
+    osc.stop(now + durationSec + 0.015);
+  }
+
+  private playFilteredNoise(
+    durationSec: number,
+    filterType: BiquadFilterType,
+    freqHz: number,
+    q: number,
+    gainPeak: number,
+  ): void {
+    const ctx = this.context!;
+    const now = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer!;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = filterType;
+    filter.frequency.setValueAtTime(freqHz, now);
+    filter.Q.value = q;
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.linearRampToValueAtTime(gainPeak, now + 0.005);
+    env.gain.exponentialRampToValueAtTime(0.0001, now + durationSec);
+
+    src.connect(filter);
+    filter.connect(env);
+    env.connect(this.sfxBus!);
+    src.start(now);
+    src.stop(now + durationSec + 0.015);
   }
 
   private readonly handleFirstUserGesture = (): void => {
@@ -105,6 +382,24 @@ export class CombatAudioEngine {
       this.sfxBus.connect(this.compressor);
       this.bgmBus.connect(this.compressor);
       this.compressor.connect(this.context.destination);
+
+      // Pre-bake 0.5s white noise buffer (0 GC during combat)
+      const sampleCount = Math.floor(this.context.sampleRate * 0.5);
+      this.noiseBuffer = this.context.createBuffer(1, sampleCount, this.context.sampleRate);
+      const data = this.noiseBuffer.getChannelData(0);
+      for (let i = 0; i < sampleCount; i++) {
+        data[i] = Math.random() * 2 - 1;
+      }
+
+      // Pre-bake soft-clipping distortion curve for Black Flash bass-crack
+      const curveLen = 256;
+      const curve = new Float32Array(curveLen);
+      const k = 24;
+      for (let i = 0; i < curveLen; i++) {
+        const x = (i * 2) / curveLen - 1;
+        curve[i] = ((3 + k) * x * 20 * (Math.PI / 180)) / (Math.PI + k * Math.abs(x));
+      }
+      this.distortionCurve = curve;
     }
 
     if (this.context.state === 'suspended') {
