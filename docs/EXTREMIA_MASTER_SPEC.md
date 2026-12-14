@@ -15,7 +15,7 @@
 - **Core Combat Rules:**
   - `100 HP` per round; `Guard` meter (`Guard Break` inflicts `36f` Guard Crush stagger).
   - **M1 4-Hit Chain:** `M1-1 Jab (5f)` -> `M1-2 Cross (6f)` -> `M1-3 Hook (8f)` -> `M1-4 Finisher (11f)` OR hold jump/up for `M1-4 Uppercut` -> `Air Downslam`.
-  - **Perfect Parry:** Block within `4f` of impact -> `0f` hitstop on defender, full hitstop + stagger on attacker, golden spark VFX.
+  - **Perfect Parry:** Removed. `F` / `P` is a plain hold Block (Guard meter + Guard Break only).
   - **Evasive / Ragdoll Cancel:** Press `Space` while launched/ragdolled to blink free (`20 s` cooldown).
   - **Awakening Meter:** Builds on dealing & taking damage; press `R` at 100% to trigger Awakening + Ultimate.
   - **Teleport Follow-Up Safety:** Every teleport special raycasts against arena geometry before snapping behind the launched target's opposite vector, rotating into open space if near walls/buildings.

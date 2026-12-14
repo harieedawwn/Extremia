@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import type { DamageEvent, SandboxHudState } from '../combat/sandbox-combat.ts';
 import type { TrainingDummyMode } from '../combat/bot-ai.ts';
-import type { SfxPackId } from '../audio/sfx-packs.ts';
 
 interface FloatingDamageEntry {
   el: HTMLDivElement;
@@ -17,7 +16,6 @@ export interface CombatHudCallbacks {
   onToggleFullscreen?: () => void;
   /** Training Mode quick toggles. */
   onSetDummyMode?: (mode: TrainingDummyMode) => void;
-  onSetSfxPack?: (pack: SfxPackId) => void;
 }
 
 /**
@@ -55,8 +53,6 @@ export class CombatHud {
   private readonly damageLayerEl: HTMLDivElement;
   private readonly trainingStripEl: HTMLDivElement;
   private readonly dummyBtns = new Map<TrainingDummyMode, HTMLButtonElement>();
-  private readonly sfxBtns = new Map<SfxPackId, HTMLButtonElement>();
-  private sfxPack: SfxPackId = 'a';
   private lastTrainingKey = '';
 
   private lastMovesKey = '';
@@ -155,7 +151,7 @@ export class CombatHud {
     centerBtns.append(pauseBtn, this.fsBtnEl);
     centerCol.append(this.arenaPillEl, centerBtns);
 
-    // Training Mode quick toggles: Dummy stance + SFX pack audition
+    // Training Mode quick toggle: Dummy stance
     this.trainingStripEl = document.createElement('div');
     this.trainingStripEl.className = 'training-strip';
     const makeGroup = (label: string): HTMLDivElement => {
@@ -186,17 +182,7 @@ export class CombatHud {
       this.dummyBtns.set(mode, b);
       dummyGroup.appendChild(b);
     }
-    const sfxGroup = makeGroup('SFX');
-    for (const pack of ['a', 'b'] as const) {
-      const b = makeToggle(pack.toUpperCase(), () => {
-        this.setSfxPack(pack);
-        callbacks?.onSetSfxPack?.(pack);
-      });
-      b.dataset['sfxPack'] = pack;
-      this.sfxBtns.set(pack, b);
-      sfxGroup.appendChild(b);
-    }
-    this.trainingStripEl.append(dummyGroup, sfxGroup);
+    this.trainingStripEl.append(dummyGroup);
 
     const p2Block = document.createElement('div');
     p2Block.className = 'hp-block hp-block--p2';
@@ -299,7 +285,7 @@ export class CombatHud {
     this.controlsBarEl = document.createElement('div');
     this.controlsBarEl.className = 'controls-legend';
     this.controlsBarEl.textContent =
-      'WASD MOVE | J M1 x4 (HOLD SPACE: UPPERCUT) | K HEAVY | F/P PARRY-BLOCK | SPACE DASH/EVASIVE | Q LOCK-ON | R AWAKENING | ESC PAUSE';
+      'WASD MOVE | J M1 x4 (HOLD SPACE: UPPERCUT) | K HEAVY | F/P BLOCK | SPACE DASH/EVASIVE | Q LOCK-ON | R AWAKENING | ESC PAUSE';
     this.movesLineEl = document.createElement('span');
     this.movesLineEl.className = 'controls-legend-moves';
     this.controlsBarEl.appendChild(this.movesLineEl);
@@ -348,23 +334,14 @@ export class CombatHud {
     });
   }
 
-  /** Highlights the active SFX pack on the Training quick-switch pill. */
-  public setSfxPack(pack: SfxPackId): void {
-    this.sfxPack = pack;
-    this.lastTrainingKey = '';
-  }
-
   private syncTrainingStrip(state: SandboxHudState): void {
     const isTraining = state.mode === 'training';
-    const key = `${isTraining}|${state.training.dummyMode}|${this.sfxPack}`;
+    const key = `${isTraining}|${state.training.dummyMode}`;
     if (key === this.lastTrainingKey) return;
     this.lastTrainingKey = key;
     this.trainingStripEl.classList.toggle('training-strip--hidden', !isTraining);
     for (const [mode, b] of this.dummyBtns) {
       b.classList.toggle('training-pill--active', mode === state.training.dummyMode);
-    }
-    for (const [pack, b] of this.sfxBtns) {
-      b.classList.toggle('training-pill--active', pack === this.sfxPack);
     }
   }
 

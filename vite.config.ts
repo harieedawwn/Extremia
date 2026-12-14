@@ -42,7 +42,7 @@ export default defineConfig({
       injectRegister: false,
       workbox: {
         cleanupOutdatedCaches: true,
-        // Cinematic SFX packs (public/audio/pack_a, pack_b) are precached for offline play
+        // Cinematic SFX packs (public/audio/sfx) are precached for offline play
         globPatterns: ['**/*.{js,css,html,ico,png,svg,wasm,glb,ogg}'],
       },
       manifest: {

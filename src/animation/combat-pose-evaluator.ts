@@ -53,7 +53,6 @@ export interface AnimDebugHandle {
     p2Pos: { x: number; z: number };
     p2Hp: number;
   };
-  setSfxPack?: (pack: 'a' | 'b') => void;
 }
 
 declare global {

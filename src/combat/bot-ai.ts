@@ -172,11 +172,11 @@ export class BotAiController {
       return this.decision;
     }
 
-    // 3. Reactive Defense (Block or Hard 4-frame Perfect Parry attempt)
+    // 3. Reactive Defense (Block)
     if (obs.targetAttacking && dist < 3.0 && (obs.botState === 'IDLE' || obs.botState === 'MOVE')) {
       const defendRoll = Math.random();
       if (difficulty === 'hard' && defendRoll < 0.4 && this.thinkTimer <= 0.1) {
-        // Attempt crisp Parry_Flash right as attack approaches
+        // Snap guard up right as the attack approaches
         this.decision.action = 'block';
         this.decision.holdingBlock = true;
         this.blockHoldTimer = 0.28;

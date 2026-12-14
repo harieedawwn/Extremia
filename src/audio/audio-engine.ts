@@ -1,4 +1,4 @@
-import { SfxPackBank, type SfxPackId, type SfxSoundId } from './sfx-packs.ts';
+import { SfxBank, type SfxSoundId } from './sfx-packs.ts';
 
 export interface SfxLayerOptions {
   /** Pitch jitter range (default +/-7.5% within Rule 04's +/-5-10% window). */
@@ -8,11 +8,11 @@ export interface SfxLayerOptions {
 
 export type AudioElement = 'fire' | 'frost' | 'void' | 'neutral';
 
-export type SfxPreviewKind = 'punch' | 'heavy' | 'whoosh' | 'parry' | 'black_flash';
+export type SfxPreviewKind = 'punch' | 'heavy' | 'whoosh' | 'black_flash';
 
 /**
  * Pure Web Audio API Combat Audio Engine:
- * - Cinematic sample packs (A: FOLEY, B: ANIME) decoded with AudioContext.decodeAudioData()
+ * - Cinematic anime combat SFX decoded with AudioContext.decodeAudioData()
  *   into AudioBuffers and played via AudioBufferSourceNode with +/-4% pitch variation.
  *   Zero `html5: true` / HTMLAudioElement usage. Procedural layers remain as a fallback
  *   until the buffers finish decoding.
@@ -30,59 +30,36 @@ export class CombatAudioEngine {
   private distortionCurve: Float32Array<ArrayBuffer> | null = null;
   private unlocked = false;
   private masterVolume = 0.85;
-  private activePack: SfxPackId = 'a';
-  private readonly banks: Record<SfxPackId, SfxPackBank> = {
-    a: new SfxPackBank('a'),
-    b: new SfxPackBank('b'),
-  };
+  private readonly bank = new SfxBank();
   private readonly lastPlayAt = new Map<SfxSoundId, number>();
 
-  /** Selects the active cinematic SFX pack and starts decoding it if needed. */
-  public setSfxPack(pack: SfxPackId): void {
-    this.activePack = pack;
-    if (this.context) {
-      void this.banks[pack].load(this.context).catch(() => undefined);
-    }
-  }
-
-  public getSfxPack(): SfxPackId {
-    return this.activePack;
-  }
-
   /**
-   * Creates the (suspended) AudioContext early and decodes both packs behind the loading
-   * screen, active pack first, so the first hit never waits on a decode.
+   * Creates the (suspended) AudioContext early and decodes the combat SFX behind the
+   * loading screen so the first hit never waits on a decode.
    */
   public preloadSfx(): Promise<void> {
     const ctx = this.ensureContext();
     if (!ctx) return Promise.resolve();
-    const first = this.activePack;
-    const second: SfxPackId = first === 'a' ? 'b' : 'a';
-    return this.banks[first]
-      .load(ctx)
-      .then(() => this.banks[second].load(ctx))
-      .catch((err: unknown) => {
-        console.warn('[audio] SFX pack preload failed, using procedural fallback.', err);
-      });
+    return this.bank.load(ctx).catch((err: unknown) => {
+      console.warn('[audio] SFX preload failed, using procedural fallback.', err);
+    });
   }
 
-  /** Plays a short preview of one sound class from the active pack (Settings audition). */
+  /** Plays a short preview of one sound class (Settings audition). */
   public previewSfx(kind: SfxPreviewKind): void {
     if (kind === 'punch') this.playLightHit();
     else if (kind === 'heavy') this.playHeavyHit();
     else if (kind === 'whoosh') this.playWhoosh(true);
-    else if (kind === 'parry') this.playParryPing();
     else this.playBlackFlash();
   }
 
-  /** Plays one decoded pack sample; returns false when buffers are not ready yet. */
+  /** Plays one decoded sample; returns false when buffers are not ready yet. */
   private playSample(id: SfxSoundId, gain = 1): boolean {
     if (!this.isReady()) return false;
     const ctx = this.context!;
-    const bank = this.banks[this.activePack];
-    const buffer = bank.pick(id);
+    const buffer = this.bank.pick(id);
     if (!buffer) {
-      void bank.load(ctx).catch(() => undefined);
+      void this.bank.load(ctx).catch(() => undefined);
       return false;
     }
     const now = ctx.currentTime;
@@ -244,18 +221,6 @@ export class CombatAudioEngine {
     if (!this.isReady()) return;
     const rate = this.computeJitteredRate();
     this.playOscDrop(115 * rate, 48, 0.04, 'sine', 0.07);
-  }
-
-  /** 4-frame Perfect Parry: bright metallic harmonic ring + sharp high transient. */
-  public playParryPing(): void {
-    if (!this.isReady()) return;
-    if (this.playSample('parry')) return;
-    const rate = this.computeJitteredRate({ pitchJitter: 0.05 });
-    // Inharmonic metallic partials
-    this.playBellPartial(1480 * rate, 0.26, 0.22);
-    this.playBellPartial(2310 * rate, 0.22, 0.16);
-    this.playBellPartial(3490 * rate, 0.15, 0.1);
-    this.playFilteredNoise(0.035, 'highpass', 3200, 1.0, 0.16);
   }
 
   /** Guard Break shatter: crystalline crack + descending sub collapse. */
@@ -523,7 +488,7 @@ export class CombatAudioEngine {
         curve[i] = ((3 + k) * x * 20 * (Math.PI / 180)) / (Math.PI + k * Math.abs(x));
       }
       this.distortionCurve = curve;
-      void this.banks[this.activePack].load(this.context).catch(() => undefined);
+      void this.bank.load(this.context).catch(() => undefined);
     }
     return this.context;
   }

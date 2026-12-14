@@ -20,7 +20,7 @@ const CATEGORY_LABELS: readonly { category: ClipCategory; label: string }[] = [
   { category: 'evasive', label: 'DASH / EVASIVE' },
   { category: 'm1', label: 'M1 CHAIN' },
   { category: 'heavy', label: 'HEAVY' },
-  { category: 'block', label: 'BLOCK / PARRY' },
+  { category: 'block', label: 'BLOCK' },
   { category: 'hitstun', label: 'REACTIONS' },
   { category: 'special', label: 'SPECIALS' },
   { category: 'ultimate', label: 'AWAKENING' },

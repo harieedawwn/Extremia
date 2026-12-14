@@ -30,7 +30,6 @@ import {
   GUARD_CRUSH_FRAMES,
   MAX_GUARD,
   MAX_HP,
-  PERFECT_PARRY_WINDOW_FRAMES,
   type CombatFighterState,
   type HurtboxVolume,
 } from './types.ts';
@@ -116,7 +115,6 @@ interface FighterRuntime {
   evasiveCooldown: number;
   dashCooldown: number;
   specialCooldowns: [number, number, number, number, number];
-  parryWindowFrames: number;
   comboStep: number;
   m1ChainGraceSec: number;
   m1GraceStep: number;
@@ -263,7 +261,6 @@ function createFighterRuntime(
     evasiveCooldown: 0,
     dashCooldown: 0,
     specialCooldowns: [0, 0, 0, 0, 0],
-    parryWindowFrames: 0,
     comboStep: 0,
     m1ChainGraceSec: 0,
     m1GraceStep: 0,
@@ -291,7 +288,7 @@ function createFighterRuntime(
 
 /**
  * Full 1v1 Combat Engine & Sandbox Controller (Milestone 4):
- * - Symmetric P1/P2 combat state: 100 HP, Guard meter + 36f Guard Crush, 4f Perfect Parry,
+ * - Symmetric P1/P2 combat state: 100 HP, Guard meter + 36f Guard Crush,
  *   20s Evasive Cancel, Special cooldowns, Awakening meter + elemental aura.
  * - 3-Tier Bot AI (Easy / Normal / Hard) + BO3 / BO1 round loop with KO slow-mo.
  * - Training Mode toggles (Dummy Stand/Block/Counter, Auto-Regen, No Cooldown / Instant Ult).
@@ -424,7 +421,7 @@ export class SandboxCombatController {
       this.botAi.reset();
       if (this.mode === 'training' && this.training.dummyMode !== 'counter') {
         const s = this.p2.state;
-        if (s === 'ATTACK' || s === 'DASH' || s === 'CINEMATIC_FOLLOWUP' || s === 'AWAKENING' || s === 'BLOCK' || s === 'PARRY') {
+        if (s === 'ATTACK' || s === 'DASH' || s === 'CINEMATIC_FOLLOWUP' || s === 'AWAKENING' || s === 'BLOCK') {
           this.returnToNeutral(this.p2, false);
         }
       }
@@ -534,7 +531,7 @@ export class SandboxCombatController {
     else if (clip.id === 'Guard_Break_Stagger') state = 'GUARD_CRUSH';
     else if (clip.category === 'hitstun') state = 'HITSTUN';
     else if (clip.category === 'evasive') state = 'DASH';
-    else if (clip.category === 'block') state = 'PARRY';
+    else if (clip.category === 'block') state = 'BLOCK';
     else if (clip.category === 'ultimate') state = 'AWAKENING';
     this.startAction(this.p1, this.p2, clipId, state, 2, clip.category !== 'hitstun');
     return true;
@@ -839,7 +836,6 @@ export class SandboxCombatController {
     f.evasiveCooldown = 0;
     f.dashCooldown = 0;
     f.specialCooldowns.fill(0);
-    f.parryWindowFrames = 0;
     f.comboStep = 0;
     f.m1ChainGraceSec = 0;
     f.hitFlash = 0;
@@ -903,9 +899,6 @@ export class SandboxCombatController {
     f.timeSinceHit += dt;
     f.guardRegenDelay = Math.max(0, f.guardRegenDelay - dt);
 
-    if (f.parryWindowFrames > 0) {
-      f.parryWindowFrames = Math.max(0, f.parryWindowFrames - 1);
-    }
 
     for (let i = 0; i < f.specialCooldowns.length; i++) {
       const cd = f.specialCooldowns[i] ?? 0;
@@ -1020,7 +1013,7 @@ export class SandboxCombatController {
     }
 
     if (this.keyboard.consumeAction('block') && f.guard > 5) {
-      this.startParryBlock(f, this.p2);
+      this.startBlock(f);
       return true;
     }
 
@@ -1137,7 +1130,7 @@ export class SandboxCombatController {
         return;
       }
       if (act === 'block' && f.guard > 5) {
-        this.startParryBlock(f, this.p1);
+        this.startBlock(f);
         return;
       }
     }
@@ -1154,14 +1147,7 @@ export class SandboxCombatController {
     dt: number,
     autoFaceIdle: boolean,
   ): void {
-    if (f.state === 'PARRY' && f.evaluator.isFinished()) {
-      if (holdingBlock && f.guard > 5) {
-        f.state = 'BLOCK';
-        f.evaluator.playClip('Block_Idle', { blendFrames: 3 });
-      } else {
-        this.returnToNeutral(f, hasMove);
-      }
-    } else if (f.state === 'BLOCK' && (!holdingBlock || f.guard <= 0)) {
+    if (f.state === 'BLOCK' && (!holdingBlock || f.guard <= 0)) {
       this.returnToNeutral(f, hasMove);
     } else if (ONE_SHOT_STATES.has(f.state) && f.evaluator.isFinished()) {
       this.returnToNeutral(f, hasMove);
@@ -1198,7 +1184,7 @@ export class SandboxCombatController {
       const drag =
         f.state === 'DASH' || f.state === 'EVASIVE'
           ? 7.8
-          : f.state === 'BLOCK' || f.state === 'PARRY'
+          : f.state === 'BLOCK'
             ? 18
             : f.state === 'LAUNCHED' && f.pos.y > 0.08
               ? 2.4
@@ -1280,10 +1266,12 @@ export class SandboxCombatController {
     this.audio.playEvasiveBurst();
   }
 
-  private startParryBlock(f: FighterRuntime, opp: FighterRuntime): void {
+  /** Raises guard immediately (no Perfect Parry window). */
+  private startBlock(f: FighterRuntime): void {
     f.comboStep = 0;
-    f.parryWindowFrames = PERFECT_PARRY_WINDOW_FRAMES;
-    this.startAction(f, opp, 'Parry_Flash', 'PARRY', 1, true);
+    this.flushHitboxes(f);
+    f.state = 'BLOCK';
+    f.evaluator.playClip('Block_Idle', { blendFrames: 2 });
     f.vel.x = 0;
     f.vel.z = 0;
   }
@@ -1580,9 +1568,6 @@ export class SandboxCombatController {
       case 'footstep_r':
         this.audio.playFootstep();
         break;
-      case 'parry_ting':
-        this.audio.playParryPing();
-        break;
       case 'black_flash':
         this.audio.playBlackFlash();
         break;
@@ -1678,7 +1663,7 @@ export class SandboxCombatController {
   }
 
   // -------------------------------------------------------------------------
-  // Hit Resolution (Perfect Parry, Guard / Guard Break, Black Flash, KO)
+  // Hit Resolution (Guard / Guard Break, Black Flash, KO)
   // -------------------------------------------------------------------------
 
   private evaluateCombatHits(): void {
@@ -1716,35 +1701,8 @@ export class SandboxCombatController {
       THREE.MathUtils.lerp(attacker.pos.z, defender.pos.z, 0.72),
     );
 
-    // 1. Check 4-frame Perfect Parry!
-    if (defender.state === 'PARRY' && defender.parryWindowFrames > 0) {
-      defender.parryWindowFrames = 0;
-      defender.justBlockedOrHit = true;
-      defender.awakening = Math.min(100, defender.awakening + 15);
-      this.flushHitboxes(attacker);
-      attacker.state = 'HITSTUN';
-      attacker.hitstunSec = 0.55;
-      attacker.evaluator.playClip('Hitstun_Heavy', { blendFrames: 1 });
-      this.lastHitDefender = attacker.slotId;
-
-      this.hitstop.trigger(95, false);
-      this.juice.addTrauma(0.55);
-      this.juice.triggerHitFovPunch(-7);
-      this.vfx.spawnParryFlash(this.scratchHitPos);
-      this.audio.playParryPing();
-
-      this.onDamage?.({
-        amount: 0,
-        worldPos: new THREE.Vector3(defender.pos.x, 2.0, defender.pos.z),
-        isHeavy: true,
-        comboCount: this.comboCount,
-        label: 'PARRY',
-      });
-      return;
-    }
-
-    // 2. Check Guard / Block
-    const isBlocking = defender.state === 'BLOCK' || defender.state === 'PARRY';
+    // 1. Check Guard / Block
+    const isBlocking = defender.state === 'BLOCK';
     if (isBlocking) {
       defender.guard = Math.max(0, defender.guard - guardDamage);
       defender.guardRegenDelay = GUARD_REGEN_DELAY_SEC;

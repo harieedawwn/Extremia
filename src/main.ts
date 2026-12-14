@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { COMBAT_ANIMATION_CLIPS } from './animation/index.ts';
 import { createPlayableArena, type PlayableArenaInstance } from './arenas/index.ts';
-import { CombatAudioEngine, type SfxPackId } from './audio/index.ts';
+import { CombatAudioEngine } from './audio/index.ts';
 import {
   OrbitCameraController,
   SandboxCombatController,
@@ -43,7 +43,6 @@ import {
   initPwaUpdatePrompt,
   installPreloadErrorGuard,
   loadSavedSettings,
-  saveSettings,
   type GameSettings,
   type SelectScreenState,
 } from './ui/index.ts';
@@ -139,13 +138,12 @@ async function bootstrap(): Promise<void> {
   const audioEngine = new CombatAudioEngine();
   audioEngine.attachUnlockListener();
   audioEngine.setMasterVolume(settings.masterVolume);
-  audioEngine.setSfxPack(settings.sfxPack);
 
   const keyboard = new PcKeyboardController();
   keyboard.attach();
   keyboard.setEnabled(autoStart);
 
-  // Decode both cinematic SFX packs (Web Audio decodeAudioData) behind the loading screen
+  // Decode the cinematic combat SFX (Web Audio decodeAudioData) behind the loading screen
   loadingOverlay.setStatus('DECODING COMBAT AUDIO...');
   await audioEngine.preloadSfx();
 
@@ -273,20 +271,7 @@ async function bootstrap(): Promise<void> {
       sandbox.setTrainingSettings({ dummyMode: mode });
       syncSwitcherState();
     },
-    onSetSfxPack: (pack) => {
-      applySfxPack(pack);
-      audioEngine.previewSfx('punch');
-    },
   });
-  combatHud.setSfxPack(settings.sfxPack);
-
-  const applySfxPack = (pack: SfxPackId): void => {
-    settings = { ...settings, sfxPack: pack };
-    saveSettings(settings);
-    audioEngine.setSfxPack(pack);
-    combatHud.setSfxPack(pack);
-    menuScreens?.updateSettings(settings);
-  };
   const fpsHud = new FpsHud(hudRoot);
 
   sandbox = new SandboxCombatController({
@@ -534,8 +519,6 @@ async function bootstrap(): Promise<void> {
   const applySettings = (next: GameSettings): void => {
     settings = { ...next };
     audioEngine.setMasterVolume(settings.masterVolume);
-    audioEngine.setSfxPack(settings.sfxPack);
-    combatHud.setSfxPack(settings.sfxPack);
     celRenderer.setResolutionMode(settings.resolutionMode);
     touchControls.setMode(settings.touchControlsMode);
     combatHud.setTouchMode(touchControls.isActive());
@@ -610,7 +593,6 @@ async function bootstrap(): Promise<void> {
     playClip: (clipId: string) => sandbox.debugPlayClip(clipId),
     getP1Position: () => ({ x: sandbox.getP1Position().x, z: sandbox.getP1Position().z }),
     getCombatDebug: () => sandbox.getCombatDebug(),
-    setSfxPack: (pack: SfxPackId) => applySfxPack(pack),
     setCameraOrbit: (forwardYawRad: number, pitchRad: number, distance?: number) => {
       cameraController.setOrbit(forwardYawRad, pitchRad, distance);
       cameraController.update({

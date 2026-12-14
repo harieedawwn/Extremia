@@ -1,3 +1,0 @@
-Impact Sounds by Kenney (www.kenney.nl)
-License: Creative Commons Zero, CC0 1.0 (public domain). Credit is not required but appreciated.
-Used as recorded foley layers for Extremia SFX PACK A (see tools/audio/build-sfx-packs.cjs).

@@ -134,7 +134,7 @@ uniform vec3 uRimColor;
 uniform float uProgress;
 uniform float uOpacity;
 uniform float uSeed;
-// uStyle: 0=impact burst, 1=ring wave, 2=black flash core, 3=parry star, 4=aura ring,
+// uStyle: 0=impact burst, 1=ring wave, 2=black flash core, 3=star flash (unused), 4=aura ring,
 //         5=charge telegraph orb, 6=4-point starburst glint
 uniform float uStyle;
 
@@ -1375,35 +1375,6 @@ export class ElementalVfxSystem {
     }
   }
 
-  public spawnParryFlash(worldPos: THREE.Vector3): void {
-    this.spawnRing({
-      pos: worldPos,
-      style: 3,
-      core: 0xffffff,
-      rim: 0x7df9ff,
-      baseScale: 0.95,
-      endScale: 3.1,
-      duration: 0.28,
-      billboard: true,
-    });
-    for (let i = 0; i < 10; i++) {
-      const ang = (i / 10) * Math.PI * 2;
-      this.spawnParticle({
-        pos: worldPos,
-        velX: Math.cos(ang) * 5.2,
-        velY: Math.sin(ang) * 4.0 + 0.8,
-        velZ: Math.sin(ang) * 5.2,
-        mode: 0,
-        color: i % 2 === 0 ? 0xffffff : 0x7df9ff,
-        scaleX: 0.13,
-        scaleY: 0.55,
-        duration: 0.24,
-        gravity: 2,
-        drag: 5,
-      });
-    }
-  }
-
   public spawnGuardShatter(worldPos: THREE.Vector3): void {
     this.spawnRing({
       pos: worldPos,
@@ -1877,11 +1848,6 @@ export class ElementalVfxSystem {
         break;
       case 'guard_shatter':
         this.spawnGuardShatter(this.scratchPos.set(ownerPos.x, 1.25, ownerPos.z));
-        break;
-      case 'parry_flash':
-        this.spawnParryFlash(
-          this.scratchPos.set(ownerPos.x + fwdX * 0.45, 1.32, ownerPos.z + fwdZ * 0.45),
-        );
         break;
       case 'heavy_charge':
         this.spawnChargeTelegraph(frontPos, ownerPos, element, 0.36);

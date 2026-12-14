@@ -1614,7 +1614,7 @@ body,
 }
 
 
-/* Training Mode quick toggles (Dummy stance + SFX pack A/B) */
+/* Training Mode quick toggle (Dummy stance) */
 .training-strip {
   position: absolute;
   top: max(88px, calc(env(safe-area-inset-top) + 78px));

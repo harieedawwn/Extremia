@@ -34,7 +34,6 @@ export {
   MAX_GUARD,
   MAX_HITSTOP_MS,
   MAX_HP,
-  PERFECT_PARRY_WINDOW_FRAMES,
   type ActiveHitbox,
   type CombatFighterState,
   type HitResolution,

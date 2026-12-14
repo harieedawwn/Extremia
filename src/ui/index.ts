@@ -4,7 +4,6 @@ export { LoadingOverlay } from './loading-overlay.ts';
 export {
   MenuScreens,
   loadSavedSettings,
-  saveSettings,
   type GameSettings,
   type MenuScreensCallbacks,
   type SelectScreenState,
